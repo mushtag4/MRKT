@@ -1,0 +1,36 @@
+"""Application configuration loaded from environment variables."""
+
+from functools import lru_cache
+from pathlib import Path
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+ROOT_DIR = Path(__file__).resolve().parents[3]
+
+
+class Settings(BaseSettings):
+    """Runtime settings for the MRKT backend."""
+
+    model_config = SettingsConfigDict(
+        env_file=(ROOT_DIR / ".env", ".env"),
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    app_name: str = "MRKT"
+    app_env: str = "development"
+    debug: bool = True
+    api_v1_prefix: str = "/api/v1"
+
+    cors_origins: list[str] = Field(
+        default_factory=lambda: ["http://localhost:4200", "http://127.0.0.1:4200"]
+    )
+
+    database_url: str = "postgresql+psycopg://mrkt_user:change_me_local_dev@localhost:5432/mrkt"
+    redis_url: str = "redis://localhost:6379/0"
+
+
+@lru_cache
+def get_settings() -> Settings:
+    """Return cached application settings instance."""
+    return Settings()

@@ -1,0 +1,1 @@
+"""MRKT backend application package."""
