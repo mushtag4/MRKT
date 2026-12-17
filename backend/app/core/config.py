@@ -29,6 +29,9 @@ class Settings(BaseSettings):
     database_url: str = "postgresql+psycopg://mrkt_user:change_me_local_dev@localhost:5432/mrkt"
     redis_url: str = "redis://localhost:6379/0"
 
+    source_freshness_ttl_seconds: dict[str, int] = Field(default_factory=dict)
+    clock_skew_tolerance_seconds: int = 0
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -11,6 +11,8 @@ from app.modules.gifts import models as _gifts_models  # noqa: F401
 from app.modules.listings import models as _listings_models  # noqa: F401
 from app.modules.marketplaces import models as _marketplaces_models  # noqa: F401
 from app.modules.pricing import models as _pricing_models  # noqa: F401
+from app.modules.rules import models as _rules_models  # noqa: F401
+from app.modules.wallets import models as _wallets_models  # noqa: F401
 
 config = context.config
 

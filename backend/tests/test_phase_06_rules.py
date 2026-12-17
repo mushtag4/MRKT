@@ -1,0 +1,558 @@
+"""Integration & unit tests for Phase 06: Rule Engine & Dry-run Opportunity Simulation.
+
+Covers all 10 required dry-run evaluation scenarios, isolated wallet budgets,
+treasury separation, Decimal profitability math, duplicate prevention, REST APIs,
+and integration with Phase 05 controlled simulation data.
+"""
+
+from collections.abc import Generator
+from datetime import datetime, timedelta, timezone
+from decimal import Decimal
+import threading
+
+import pytest
+from fastapi.testclient import TestClient
+from sqlalchemy import delete, select
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from app.core.config import Settings
+from app.core.database import SessionLocal, engine, get_db
+from app.main import app
+from app.modules.listings.models import MarketListing
+from app.modules.listings.repository import upsert_listing_with_observation
+from app.modules.marketplaces.contracts import GiftIdentity, ListingStatus, MarketListingDTO
+from app.modules.marketplaces.models import IngestionRun, MarketDataSource, SourceStatus
+from app.modules.marketplaces.simulation import SIMULATION_TTL_MAP, run_controlled_simulation
+from app.modules.pricing.models import PriceObservation
+from app.modules.rules.engine import RuleEngineService
+from app.modules.rules.models import BuyRule, DryRunOpportunity
+from app.modules.wallets.models import SimulatedWallet
+
+
+@pytest.fixture
+def db_session() -> Generator[Session, None, None]:
+    connection = engine.connect()
+    transaction = connection.begin()
+    session = Session(bind=connection)
+    try:
+        yield session
+    finally:
+        session.close()
+        if transaction.is_active:
+            transaction.rollback()
+        connection.close()
+
+
+@pytest.fixture
+def api_client(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> Generator[TestClient, None, None]:
+    settings = Settings(
+        app_env="development",
+        source_freshness_ttl_seconds={**SIMULATION_TTL_MAP, "s1": 600, "s2": 600},
+        clock_skew_tolerance_seconds=0,
+    )
+    for mod in (
+        "app.api.v1.listings.get_settings",
+        "app.api.v1.pricing.get_settings",
+        "app.api.v1.monitoring.get_settings",
+        "app.api.v1.opportunities.get_settings",
+    ):
+        monkeypatch.setattr(mod, lambda s=settings: s)
+
+    def _override_get_db() -> Generator[Session, None, None]:
+        yield db_session
+
+    app.dependency_overrides[get_db] = _override_get_db
+    try:
+        with TestClient(app) as client:
+            yield client
+    finally:
+        app.dependency_overrides.pop(get_db, None)
+
+
+def _setup_pair(
+    db: Session,
+    *,
+    cand_price: Decimal = Decimal("80.00"),
+    ref_price: Decimal = Decimal("100.00"),
+    fees: Decimal | None = Decimal("2.00"),
+    cand_currency: str = "TON",
+    ref_currency: str = "TON",
+    backdrop: str | None = "Midnight",
+    cand_observed_at: datetime | None = None,
+    now: datetime | None = None,
+) -> tuple[MarketListing, MarketListing]:
+    now = now or datetime.now(timezone.utc)
+    s1 = MarketDataSource(code="s1", name="S1", status=SourceStatus.ENABLED.value, is_read_only=True, is_enabled=True)
+    s2 = MarketDataSource(code="s2", name="S2", status=SourceStatus.ENABLED.value, is_read_only=True, is_enabled=True)
+    db.add_all([s1, s2])
+    db.flush()
+    r1 = IngestionRun(source_id=s1.id, status="SUCCESS", started_at=now, finished_at=now)
+    r2 = IngestionRun(source_id=s2.id, status="SUCCESS", started_at=now, finished_at=now)
+    db.add_all([r1, r2])
+    db.flush()
+
+    cand, _ = upsert_listing_with_observation(
+        db,
+        source=s1,
+        dto=MarketListingDTO(
+            market="s1",
+            listing_id="cand-1",
+            gift=GiftIdentity("Pepe", "Gold", backdrop, "Crown"),
+            price=cand_price,
+            currency=cand_currency,
+            fees=fees,
+            observed_at=cand_observed_at or now,
+            status=ListingStatus.ACTIVE,
+            is_test_mock=False,
+        ),
+        ingestion_run_id=r1.id,
+    )
+    ref, _ = upsert_listing_with_observation(
+        db,
+        source=s2,
+        dto=MarketListingDTO(
+            market="s2",
+            listing_id="ref-1",
+            gift=GiftIdentity("Pepe", "Gold", backdrop, "Crown"),
+            price=ref_price,
+            currency=ref_currency,
+            fees=Decimal("0"),
+            observed_at=now,
+            status=ListingStatus.ACTIVE,
+            is_test_mock=False,
+        ),
+        ingestion_run_id=r2.id,
+    )
+    db.flush()
+    return cand, ref
+
+
+def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
+    svc = RuleEngineService()
+    now = datetime.now(timezone.utc)
+    ttl = {"s1": 600, "s2": 600}
+
+    # Treasury + two isolated buy wallets
+    treasury = svc.create_wallet(
+        db_session, code="treasury", name="Main Treasury", role="TREASURY", currency="TON", max_budget=Decimal("1000"), commit=False
+    )
+    wallet_ok = svc.create_wallet(
+        db_session, code="bw_1", name="Buy Wallet 1", role="BUY_WALLET", currency="TON", max_budget=Decimal("100"), commit=False
+    )
+    wallet_low = svc.create_wallet(
+        db_session, code="bw_low", name="Low Budget Wallet", role="BUY_WALLET", currency="TON", max_budget=Decimal("50"), commit=False
+    )
+    assert treasury.role == "TREASURY"
+
+    cand, _ = _setup_pair(db_session, cand_price=Decimal("80.00"), ref_price=Decimal("100.00"), fees=Decimal("2.00"), now=now)
+
+    # 1) Approved for dry-run + Decimal math
+    rule_ok = svc.create_rule(
+        db_session,
+        name="Pepe TON Rule",
+        wallet_id=wallet_ok.id,
+        currency="TON",
+        max_buy_price=Decimal("85.00"),
+        min_discount_pct=Decimal("15.00"),
+        min_expected_profit=Decimal("10.00"),
+        commit=False,
+    )
+    res_ok = svc.evaluate_opportunity(db_session, rule_id=rule_ok.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
+    assert res_ok.decision == "APPROVED_FOR_DRY_RUN"
+    assert res_ok.price_diff == Decimal("20.00")
+    assert res_ok.discount_pct == Decimal("20.00")
+    assert res_ok.known_fees == Decimal("2.00")
+    assert res_ok.expected_net_profit == Decimal("18.00")
+    assert res_ok.expected_roi_pct == Decimal("21.95")
+    assert wallet_ok.remaining_budget == Decimal("18.00")  # 100 - 82
+
+    # 2) Duplicate prevention on same (rule_id, listing_id)
+    res_dup = svc.evaluate_opportunity(db_session, rule_id=rule_ok.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
+    assert res_dup.decision == "REJECTED_DUPLICATE"
+
+    # 3) Price above max_buy_price -> REJECTED_PRICE_LIMIT
+    rule_price = svc.create_rule(
+        db_session, name="Low Max Price", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("70.00"), commit=False
+    )
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_price.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_PRICE_LIMIT"
+
+    # 4) Discount below min_discount_pct -> REJECTED_DISCOUNT
+    rule_disc = svc.create_rule(
+        db_session, name="High Discount", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("90.00"), min_discount_pct=Decimal("30.00"), commit=False
+    )
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_disc.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_DISCOUNT"
+
+    # 5) Profit below min_expected_profit -> REJECTED_PROFIT
+    rule_prof = svc.create_rule(
+        db_session, name="High Profit", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("90.00"), min_expected_profit=Decimal("25.00"), commit=False
+    )
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_prof.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_PROFIT"
+
+    # 6) Insufficient wallet budget (never falls back to treasury or other wallet) -> REJECTED_BUDGET
+    rule_budget = svc.create_rule(
+        db_session, name="Low Wallet Rule", wallet_id=wallet_low.id, currency="TON", max_buy_price=Decimal("90.00"), commit=False
+    )
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_budget.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_BUDGET"
+    assert treasury.spent_dry_run == Decimal("0")
+
+    # 7) Currency mismatch -> REJECTED_CURRENCY
+    rule_stars = svc.create_rule(
+        db_session, name="Stars Rule", wallet_id=wallet_ok.id, currency="STARS", max_buy_price=Decimal("90.00"), commit=False
+    )
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_stars.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_CURRENCY"
+
+    # 8) Stale listing -> REJECTED_STALE_DATA
+    cand.observed_at = now - timedelta(seconds=1200)
+    db_session.flush()
+    rule_fresh = svc.create_rule(
+        db_session, name="Fresh Check", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("90.00"), commit=False
+    )
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_fresh.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_STALE_DATA"
+    cand.observed_at = now
+
+    # 9) Unknown fees -> INSUFFICIENT_DATA (even if require_known_fees=False; never invents fees)
+    cand.fees = None
+    db_session.flush()
+    rule_no_fee_bypass = svc.create_rule(
+        db_session,
+        name="No Fee Bypass",
+        wallet_id=wallet_ok.id,
+        currency="TON",
+        max_buy_price=Decimal("90.00"),
+        require_known_fees=False,
+        commit=False,
+    )
+    res_no_fees = svc.evaluate_opportunity(db_session, rule_id=rule_no_fee_bypass.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
+    assert res_no_fees.decision == "INSUFFICIENT_DATA"
+
+    # 10) Partial gift identity -> INSUFFICIENT_DATA
+    cand.gift_identity.backdrop = None
+    db_session.flush()
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_fresh.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "INSUFFICIENT_DATA"
+
+
+def test_phase_06_api_and_phase_05_dry_run_cycle(
+    db_session: Session, api_client: TestClient
+) -> None:
+    now = datetime.now(timezone.utc)
+    run_controlled_simulation(db_session, price_round=2, now=now, commit=False)
+
+    # Create wallet + rule via API
+    w_resp = api_client.post(
+        "/api/v1/opportunities/wallets",
+        json={
+            "code": "sim_buy_1",
+            "name": "Simulation Buy Wallet",
+            "role": "BUY_WALLET",
+            "currency": "TON",
+            "max_budget": "200.00",
+        },
+    )
+    assert w_resp.status_code == 201
+    wallet_id = w_resp.json()["id"]
+
+    r_resp = api_client.post(
+        "/api/v1/opportunities/rules",
+        json={
+            "name": "Sim Pepe Rule",
+            "wallet_id": wallet_id,
+            "currency": "TON",
+            "max_buy_price": "90.00",
+            "min_discount_pct": "10.00",
+            "min_expected_profit": "5.00",
+            "collection": "Plush Pepe",
+            "require_known_fees": True,
+            "allow_mock": True,
+        },
+    )
+    assert r_resp.status_code == 201
+    rule_id = r_resp.json()["id"]
+
+    # Patch rule
+    patch_resp = api_client.patch(
+        f"/api/v1/opportunities/rules/{rule_id}",
+        json={"max_buy_price": "95.00"},
+    )
+    assert patch_resp.status_code == 200
+    assert Decimal(patch_resp.json()["max_buy_price"]) == Decimal("95.00")
+
+    # Find alpha-pepe-1 from Phase 05 simulation
+    listings = api_client.get("/api/v1/listings?include_mock=true&source_code=mock_alpha&collection=Plush%20Pepe").json()["items"]
+    alpha_pepe = next(x for x in listings if x["external_listing_id"] == "alpha-pepe-1")
+
+    # Evaluate against Phase 05 listing (fees=None -> INSUFFICIENT_DATA because require_known_fees=True)
+    eval_resp = api_client.post(
+        "/api/v1/opportunities/evaluate",
+        json={"rule_id": rule_id, "listing_id": alpha_pepe["id"], "include_mock": True},
+    )
+    assert eval_resp.status_code == 200
+    assert eval_resp.json()["decision"] == "INSUFFICIENT_DATA"
+
+    list_opps = api_client.get("/api/v1/opportunities?include_mock=true").json()
+    assert list_opps["total"] == 1
+
+
+def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
+    """Real PostgreSQL concurrency tests using two simultaneous threads/transactions."""
+    svc = RuleEngineService()
+    now = datetime.now(timezone.utc)
+    ttl = {"conc_s1": 600, "conc_s2": 600}
+
+    created_ids: dict[str, list[int]] = {"sources": [], "runs": [], "listings": [], "rules": [], "wallets": []}
+    try:
+        with SessionLocal() as setup_db:
+            wallet = svc.create_wallet(
+                setup_db,
+                code="conc_wallet_100",
+                name="Concurrent Wallet 100",
+                role="BUY_WALLET",
+                currency="TON",
+                max_budget=Decimal("100.00"),
+                commit=False,
+            )
+            s1 = MarketDataSource(code="conc_s1", name="C1", status=SourceStatus.ENABLED.value, is_read_only=True, is_enabled=True)
+            s2 = MarketDataSource(code="conc_s2", name="C2", status=SourceStatus.ENABLED.value, is_read_only=True, is_enabled=True)
+            setup_db.add_all([s1, s2])
+            setup_db.flush()
+            r1 = IngestionRun(source_id=s1.id, status="SUCCESS", started_at=now, finished_at=now)
+            r2 = IngestionRun(source_id=s2.id, status="SUCCESS", started_at=now, finished_at=now)
+            setup_db.add_all([r1, r2])
+            setup_db.flush()
+
+            l1, _ = upsert_listing_with_observation(
+                setup_db,
+                source=s1,
+                dto=MarketListingDTO(
+                    market="conc_s1",
+                    listing_id="conc-l1",
+                    gift=GiftIdentity("ConcPepe", "Gold", "Midnight", "Crown"),
+                    price=Decimal("68.00"),
+                    currency="TON",
+                    fees=Decimal("2.00"),
+                    observed_at=now,
+                    status=ListingStatus.ACTIVE,
+                    is_test_mock=False,
+                ),
+                ingestion_run_id=r1.id,
+            )
+            l2, _ = upsert_listing_with_observation(
+                setup_db,
+                source=s1,
+                dto=MarketListingDTO(
+                    market="conc_s1",
+                    listing_id="conc-l2",
+                    gift=GiftIdentity("ConcPepe", "Gold", "Midnight", "Crown"),
+                    price=Decimal("68.00"),
+                    currency="TON",
+                    fees=Decimal("2.00"),
+                    observed_at=now,
+                    status=ListingStatus.ACTIVE,
+                    is_test_mock=False,
+                ),
+                ingestion_run_id=r1.id,
+            )
+            upsert_listing_with_observation(
+                setup_db,
+                source=s2,
+                dto=MarketListingDTO(
+                    market="conc_s2",
+                    listing_id="conc-ref",
+                    gift=GiftIdentity("ConcPepe", "Gold", "Midnight", "Crown"),
+                    price=Decimal("100.00"),
+                    currency="TON",
+                    fees=Decimal("0"),
+                    observed_at=now,
+                    status=ListingStatus.ACTIVE,
+                    is_test_mock=False,
+                ),
+                ingestion_run_id=r2.id,
+            )
+            rule = svc.create_rule(
+                setup_db,
+                name="Conc Rule",
+                wallet_id=wallet.id,
+                currency="TON",
+                max_buy_price=Decimal("80.00"),
+                min_discount_pct=Decimal("10.00"),
+                min_expected_profit=Decimal("5.00"),
+                commit=False,
+            )
+            setup_db.commit()
+            created_ids["wallets"].append(wallet.id)
+            created_ids["rules"].append(rule.id)
+            created_ids["sources"].extend([s1.id, s2.id])
+            created_ids["runs"].extend([r1.id, r2.id])
+            created_ids["listings"].extend([l1.id, l2.id])
+            wallet_id, rule_id, l1_id, l2_id = wallet.id, rule.id, l1.id, l2.id
+
+        # Case 1: Two concurrent threads spending 70 TON each on a 100 TON wallet
+        barrier1 = threading.Barrier(2)
+        decisions1: list[str] = []
+        lock1 = threading.Lock()
+
+        def _worker_budget(lid: int) -> None:
+            barrier1.wait()
+            with SessionLocal() as tdb:
+                res = svc.evaluate_opportunity(
+                    tdb, rule_id=rule_id, listing_id=lid, ttl_map=ttl, now=now, commit=True
+                )
+                with lock1:
+                    decisions1.append(res.decision)
+
+        t1 = threading.Thread(target=_worker_budget, args=(l1_id,))
+        t2 = threading.Thread(target=_worker_budget, args=(l2_id,))
+        t1.start()
+        t2.start()
+        t1.join()
+        t2.join()
+
+        assert sorted(decisions1) == ["APPROVED_FOR_DRY_RUN", "REJECTED_BUDGET"]
+        with SessionLocal() as check_db:
+            w_check = check_db.get(SimulatedWallet, wallet_id)
+            assert w_check is not None
+            assert w_check.spent_dry_run == Decimal("70.000000000")
+            assert w_check.spent_dry_run <= w_check.max_budget
+
+        # Case 2: Two concurrent threads evaluating the exact same (rule_id, l3_id) after topping up budget
+        with SessionLocal() as topup_db:
+            w_top = topup_db.get(SimulatedWallet, wallet_id)
+            assert w_top is not None
+            w_top.max_budget = Decimal("300.00")
+            s1_obj = topup_db.get(MarketDataSource, created_ids["sources"][0])
+            assert s1_obj is not None
+            l3, _ = upsert_listing_with_observation(
+                topup_db,
+                source=s1_obj,
+                dto=MarketListingDTO(
+                    market="conc_s1",
+                    listing_id="conc-l3",
+                    gift=GiftIdentity("ConcPepe", "Gold", "Midnight", "Crown"),
+                    price=Decimal("68.00"),
+                    currency="TON",
+                    fees=Decimal("2.00"),
+                    observed_at=now,
+                    status=ListingStatus.ACTIVE,
+                    is_test_mock=False,
+                ),
+                ingestion_run_id=created_ids["runs"][0],
+            )
+            topup_db.commit()
+            l3_id = l3.id
+
+        barrier2 = threading.Barrier(2)
+        decisions2: list[str] = []
+        lock2 = threading.Lock()
+
+        def _worker_dup() -> None:
+            barrier2.wait()
+            with SessionLocal() as tdb:
+                res = svc.evaluate_opportunity(
+                    tdb, rule_id=rule_id, listing_id=l3_id, ttl_map=ttl, now=now, commit=True
+                )
+                with lock2:
+                    decisions2.append(res.decision)
+
+        d1 = threading.Thread(target=_worker_dup)
+        d2 = threading.Thread(target=_worker_dup)
+        d1.start()
+        d2.start()
+        d1.join()
+        d2.join()
+
+        assert sorted(decisions2) == ["APPROVED_FOR_DRY_RUN", "REJECTED_DUPLICATE"]
+        with SessionLocal() as check_db2:
+            approved_count = len(
+                list(
+                    check_db2.scalars(
+                        select(DryRunOpportunity.id).where(
+                            DryRunOpportunity.rule_id == rule_id,
+                            DryRunOpportunity.listing_id == l3_id,
+                            DryRunOpportunity.decision == "APPROVED_FOR_DRY_RUN",
+                        )
+                    ).all()
+                )
+            )
+            assert approved_count == 1
+    finally:
+        with SessionLocal() as clean_db:
+            if created_ids["rules"]:
+                clean_db.execute(delete(DryRunOpportunity).where(DryRunOpportunity.rule_id.in_(created_ids["rules"])))
+                clean_db.execute(delete(BuyRule).where(BuyRule.id.in_(created_ids["rules"])))
+            if created_ids["wallets"]:
+                clean_db.execute(delete(SimulatedWallet).where(SimulatedWallet.id.in_(created_ids["wallets"])))
+            if created_ids["sources"]:
+                clean_db.execute(delete(PriceObservation).where(PriceObservation.source_id.in_(created_ids["sources"])))
+                clean_db.execute(delete(MarketListing).where(MarketListing.source_id.in_(created_ids["sources"])))
+                clean_db.execute(delete(IngestionRun).where(IngestionRun.source_id.in_(created_ids["sources"])))
+                clean_db.execute(delete(MarketDataSource).where(MarketDataSource.id.in_(created_ids["sources"])))
+            clean_db.commit()
+
+
+def test_rollback_on_opportunity_save_failure(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If saving DryRunOpportunity fails after spent_dry_run update, transaction rolls back cleanly."""
+    svc = RuleEngineService()
+    now = datetime.now(timezone.utc)
+    ttl = {"s1": 600, "s2": 600}
+
+    wallet = svc.create_wallet(
+        db_session, code="rb_wallet", name="Rollback Wallet", role="BUY_WALLET", currency="TON", max_budget=Decimal("200"), commit=False
+    )
+    cand, _ = _setup_pair(db_session, cand_price=Decimal("80.00"), ref_price=Decimal("100.00"), fees=Decimal("2.00"), now=now)
+    rule = svc.create_rule(
+        db_session, name="Rollback Rule", wallet_id=wallet.id, currency="TON", max_buy_price=Decimal("90.00"), commit=False
+    )
+    db_session.flush()
+
+    original_add = db_session.add
+
+    def _failing_add(instance: object) -> None:
+        if isinstance(instance, DryRunOpportunity):
+            raise RuntimeError("Simulated DB failure while persisting opportunity")
+        original_add(instance)
+
+    monkeypatch.setattr(db_session, "add", _failing_add)
+    with pytest.raises(RuntimeError, match="Simulated DB failure"):
+        with db_session.begin_nested():
+            svc.evaluate_opportunity(db_session, rule_id=rule.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
+
+    monkeypatch.undo()
+    db_session.refresh(wallet)
+    assert wallet.spent_dry_run == Decimal("0")
+    assert db_session.scalar(select(DryRunOpportunity.id).where(DryRunOpportunity.rule_id == rule.id)) is None
+
+    # Wallet remains usable after rollback
+    ok_res = svc.evaluate_opportunity(db_session, rule_id=rule.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
+    assert ok_res.decision == "APPROVED_FOR_DRY_RUN"
+    assert wallet.spent_dry_run == Decimal("82.00")
+
+
+def test_db_rejects_negative_or_over_budget_spent_dry_run(db_session: Session) -> None:
+    """PostgreSQL CheckConstraint rejects spent_dry_run < 0 and spent_dry_run > max_budget."""
+    svc = RuleEngineService()
+    wallet = svc.create_wallet(
+        db_session,
+        code="db_bounds_wallet",
+        name="DB Bounds Wallet",
+        role="BUY_WALLET",
+        currency="TON",
+        max_budget=Decimal("100.00"),
+        commit=False,
+    )
+    db_session.flush()
+
+    # 1) Negative spent_dry_run must raise IntegrityError
+    with pytest.raises(IntegrityError):
+        with db_session.begin_nested():
+            wallet.spent_dry_run = Decimal("-1.00")
+            db_session.flush()
+
+    # 2) spent_dry_run > max_budget must raise IntegrityError
+    with pytest.raises(IntegrityError):
+        with db_session.begin_nested():
+            wallet.spent_dry_run = Decimal("101.00")
+            db_session.flush()
