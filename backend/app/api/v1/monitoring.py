@@ -8,7 +8,9 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.modules.auth.dependencies import require_roles
 from app.modules.marketplaces.monitoring_service import MonitoringQueryService
+from app.modules.users.models import User
 
 router = APIRouter(prefix="/monitoring", tags=["monitoring"])
 _service = MonitoringQueryService()
@@ -72,9 +74,10 @@ class PaginatedIngestionRunsSchema(BaseModel):
 @router.get("/overview", response_model=MonitoringOverviewSchema)
 def get_monitoring_overview(
     include_mock: bool = Query(default=False),
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> MonitoringOverviewSchema:
-    """Return system-wide monitoring overview."""
+    """Return system-wide monitoring overview (summary-only for VIEWER)."""
     settings = get_settings()
     try:
         res = _service.get_overview(
@@ -87,13 +90,14 @@ def get_monitoring_overview(
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
+    is_privileged = bool(current_user.role_codes & {"ADMIN", "OPERATOR", "ANALYST"})
     return MonitoringOverviewSchema(
         active_listings_total=res.active_listings_total,
         active_by_source=res.active_by_source,
         comparable_listings_count=res.comparable_listings_count,
         stale_excluded_count=res.stale_excluded_count,
         mock_excluded_count=res.mock_excluded_count,
-        unknown_freshness_policy_sources=res.unknown_freshness_policy_sources,
+        unknown_freshness_policy_sources=res.unknown_freshness_policy_sources if is_privileged else [],
         future_timestamp_warnings_count=res.future_timestamp_warnings_count,
         price_changes_last_24h=res.price_changes_last_24h,
         recent_rejected_records=res.recent_rejected_records,
@@ -106,12 +110,17 @@ def get_monitoring_overview(
                 error_message=e.error_message,
             )
             for e in res.recent_ingestion_errors
-        ],
+        ]
+        if is_privileged
+        else [],
     )
 
 
 @router.get("/sources", response_model=list[SourceStatusSchema])
-def get_monitoring_sources(db: Session = Depends(get_db)) -> list[SourceStatusSchema]:
+def get_monitoring_sources(
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
+    db: Session = Depends(get_db),
+) -> list[SourceStatusSchema]:
     """Return registered market data sources and their freshness policies."""
     settings = get_settings()
     items = _service.get_sources(db, ttl_map=settings.source_freshness_ttl_seconds)
@@ -136,6 +145,7 @@ def get_ingestion_runs(
     status: str | None = Query(default=None),
     page: int = Query(default=1),
     page_size: int = Query(default=20),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
     db: Session = Depends(get_db),
 ) -> PaginatedIngestionRunsSchema:
     """Return paginated ingestion run audit logs."""

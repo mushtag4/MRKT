@@ -19,6 +19,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.database import SessionLocal, engine, get_db
 from app.main import app
+from app.modules.auth.security import create_access_token
 from app.modules.listings.models import MarketListing
 from app.modules.listings.repository import upsert_listing_with_observation
 from app.modules.marketplaces.contracts import GiftIdentity, ListingStatus, MarketListingDTO
@@ -27,6 +28,8 @@ from app.modules.marketplaces.simulation import SIMULATION_TTL_MAP, run_controll
 from app.modules.pricing.models import PriceObservation
 from app.modules.rules.engine import RuleEngineService
 from app.modules.rules.models import BuyRule, DryRunOpportunity
+from app.modules.users.bootstrap import ensure_default_roles
+from app.modules.users.models import User, UserRole
 from app.modules.wallets.models import SimulatedWallet
 
 
@@ -52,21 +55,38 @@ def api_client(
         app_env="development",
         source_freshness_ttl_seconds={**SIMULATION_TTL_MAP, "s1": 600, "s2": 600},
         clock_skew_tolerance_seconds=0,
+        jwt_secret_key="p06_" + "k" * 40,
     )
     for mod in (
         "app.api.v1.listings.get_settings",
         "app.api.v1.pricing.get_settings",
         "app.api.v1.monitoring.get_settings",
         "app.api.v1.opportunities.get_settings",
+        "app.modules.auth.dependencies.get_settings",
     ):
         monkeypatch.setattr(mod, lambda s=settings: s)
+
+    monkeypatch.setattr(db_session, "commit", db_session.flush)
+    roles = ensure_default_roles(db_session)
+    user = User(
+        email="p06_admin@example.com",
+        username="p06_admin",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+        is_active=True,
+        is_superuser=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=roles["ADMIN"].id))
+    db_session.flush()
+    token = create_access_token(subject_user_id=user.id, roles=["ADMIN"], settings=settings)
 
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
             yield client
     finally:
         app.dependency_overrides.pop(get_db, None)
@@ -134,6 +154,14 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     svc = RuleEngineService()
     now = datetime.now(timezone.utc)
     ttl = {"s1": 600, "s2": 600}
+
+    test_owner = User(
+        email="phase06_owner@example.com",
+        username="phase06_owner",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+    )
+    db_session.add(test_owner)
+    db_session.flush()
 
     # Treasury + two isolated buy wallets
     treasury = svc.create_wallet(
@@ -239,6 +267,13 @@ def test_phase_06_api_and_phase_05_dry_run_cycle(
 ) -> None:
     now = datetime.now(timezone.utc)
     run_controlled_simulation(db_session, price_round=2, now=now, commit=False)
+    api_owner = User(
+        email="phase06_api@example.com",
+        username="phase06_api",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+    )
+    db_session.add(api_owner)
+    db_session.flush()
 
     # Create wallet + rule via API
     w_resp = api_client.post(
@@ -301,9 +336,17 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
     now = datetime.now(timezone.utc)
     ttl = {"conc_s1": 600, "conc_s2": 600}
 
-    created_ids: dict[str, list[int]] = {"sources": [], "runs": [], "listings": [], "rules": [], "wallets": []}
+    created_ids: dict[str, list[int]] = {"sources": [], "runs": [], "listings": [], "rules": [], "wallets": [], "users": []}
     try:
         with SessionLocal() as setup_db:
+            conc_owner = User(
+                email="conc_owner@example.com",
+                username="conc_owner",
+                password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+            )
+            setup_db.add(conc_owner)
+            setup_db.flush()
+            created_ids["users"].append(conc_owner.id)
             wallet = svc.create_wallet(
                 setup_db,
                 code="conc_wallet_100",
@@ -311,6 +354,7 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
                 role="BUY_WALLET",
                 currency="TON",
                 max_budget=Decimal("100.00"),
+                owner_user_id=conc_owner.id,
                 commit=False,
             )
             s1 = MarketDataSource(code="conc_s1", name="C1", status=SourceStatus.ENABLED.value, is_read_only=True, is_enabled=True)
@@ -483,6 +527,8 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
                 clean_db.execute(delete(BuyRule).where(BuyRule.id.in_(created_ids["rules"])))
             if created_ids["wallets"]:
                 clean_db.execute(delete(SimulatedWallet).where(SimulatedWallet.id.in_(created_ids["wallets"])))
+            if created_ids["users"]:
+                clean_db.execute(delete(User).where(User.id.in_(created_ids["users"])))
             if created_ids["sources"]:
                 clean_db.execute(delete(PriceObservation).where(PriceObservation.source_id.in_(created_ids["sources"])))
                 clean_db.execute(delete(MarketListing).where(MarketListing.source_id.in_(created_ids["sources"])))
@@ -499,8 +545,15 @@ def test_rollback_on_opportunity_save_failure(
     now = datetime.now(timezone.utc)
     ttl = {"s1": 600, "s2": 600}
 
+    rb_owner = User(
+        email="rb_owner@example.com",
+        username="rb_owner",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+    )
+    db_session.add(rb_owner)
+    db_session.flush()
     wallet = svc.create_wallet(
-        db_session, code="rb_wallet", name="Rollback Wallet", role="BUY_WALLET", currency="TON", max_budget=Decimal("200"), commit=False
+        db_session, code="rb_wallet", name="Rollback Wallet", role="BUY_WALLET", currency="TON", max_budget=Decimal("200"), owner_user_id=rb_owner.id, commit=False
     )
     cand, _ = _setup_pair(db_session, cand_price=Decimal("80.00"), ref_price=Decimal("100.00"), fees=Decimal("2.00"), now=now)
     rule = svc.create_rule(
@@ -534,6 +587,13 @@ def test_rollback_on_opportunity_save_failure(
 def test_db_rejects_negative_or_over_budget_spent_dry_run(db_session: Session) -> None:
     """PostgreSQL CheckConstraint rejects spent_dry_run < 0 and spent_dry_run > max_budget."""
     svc = RuleEngineService()
+    bounds_owner = User(
+        email="bounds_owner@example.com",
+        username="bounds_owner",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+    )
+    db_session.add(bounds_owner)
+    db_session.flush()
     wallet = svc.create_wallet(
         db_session,
         code="db_bounds_wallet",
@@ -541,6 +601,7 @@ def test_db_rejects_negative_or_over_budget_spent_dry_run(db_session: Session) -
         role="BUY_WALLET",
         currency="TON",
         max_budget=Decimal("100.00"),
+        owner_user_id=bounds_owner.id,
         commit=False,
     )
     db_session.flush()

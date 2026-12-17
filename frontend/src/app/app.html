@@ -1,88 +1,97 @@
-<div class="shell" [class.collapsed]="prefs().sidebarCollapsed">
-  <!-- Mobile Backdrop -->
-  @if (mobileNavOpen()) {
-    <div class="backdrop" (click)="closeMobileNav()"></div>
-  }
-
-  <!-- Collapsible Sidebar -->
-  <aside class="sidebar" [class.mobile-open]="mobileNavOpen()">
-    <div class="brand">
-      <div class="brand-mark">M</div>
-      @if (!prefs().sidebarCollapsed) {
-        <div class="brand-text">
-          <div class="brand-title">MRKT</div>
-          <div class="brand-sub">Telegram Gifts Intel</div>
-        </div>
-      }
-      <button
-        type="button"
-        class="collapse-btn"
-        (click)="toggleSidebar()"
-        [attr.aria-label]="prefs().sidebarCollapsed ? 'توسيع القائمة' : 'طي القائمة'"
-      >
-        {{ prefs().sidebarCollapsed ? '«' : '»' }}
-      </button>
-    </div>
-
-    <nav class="nav-list" aria-label="التنقل الرئيسي">
-      @for (item of navItems; track item.path) {
-        <a
-          [routerLink]="item.path"
-          routerLinkActive="active"
-          class="nav-item"
-          (click)="closeMobileNav()"
-        >
-          <span class="nav-icon mono">{{ item.short }}</span>
-          @if (!prefs().sidebarCollapsed) {
-            <span class="nav-label">{{ item.label }}</span>
-          }
-        </a>
-      }
-    </nav>
-
-    @if (!prefs().sidebarCollapsed) {
-      <div class="sidebar-footer">
-        <div class="badge badge-neutral">قراءة وتحليل فقط</div>
-        <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.4rem;">
-          Phase 04 — Local Only
-        </div>
-      </div>
+@if (!auth.isAuthenticated()) {
+  <router-outlet />
+} @else {
+  <div class="shell" [class.collapsed]="prefs().sidebarCollapsed">
+    <!-- Mobile Backdrop -->
+    @if (mobileNavOpen()) {
+      <div class="backdrop" (click)="closeMobileNav()"></div>
     }
-  </aside>
 
-  <!-- Main Workspace -->
-  <div class="workspace">
-    <header class="topbar">
-      <div style="display: flex; align-items: center; gap: 0.75rem;">
+    <!-- Collapsible Sidebar -->
+    <aside class="sidebar" [class.mobile-open]="mobileNavOpen()">
+      <div class="brand">
+        <div class="brand-mark">M</div>
+        @if (!prefs().sidebarCollapsed) {
+          <div class="brand-text">
+            <div class="brand-title">MRKT</div>
+            <div class="brand-sub">Telegram Gifts Intel</div>
+          </div>
+        }
         <button
           type="button"
-          class="btn btn-sm mobile-menu-btn"
-          (click)="toggleMobileNav()"
-          aria-label="فتح القائمة"
+          class="collapse-btn"
+          (click)="toggleSidebar()"
+          [attr.aria-label]="prefs().sidebarCollapsed ? 'توسيع القائمة' : 'طي القائمة'"
         >
-          القائمة
+          {{ prefs().sidebarCollapsed ? '«' : '»' }}
         </button>
-        <span style="font-weight: 600; color: var(--text-secondary);">منصة مراقبة سوق الهدايا</span>
       </div>
 
-      <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
-        @if (prefs().includeMock) {
-          <span class="badge badge-warning">MOCK MODE</span>
+      <nav class="nav-list" aria-label="التنقل الرئيسي">
+        @for (item of visibleNavItems(); track item.path) {
+          <a
+            [routerLink]="item.path"
+            routerLinkActive="active"
+            class="nav-item"
+            (click)="closeMobileNav()"
+          >
+            <span class="nav-icon mono">{{ item.short }}</span>
+            @if (!prefs().sidebarCollapsed) {
+              <span class="nav-label">{{ item.label }}</span>
+            }
+          </a>
         }
-        @if (backendOnline() === true) {
-          <span class="badge badge-success">Backend متصل</span>
-        } @else if (backendOnline() === false) {
-          <button type="button" class="badge badge-danger" style="cursor: pointer;" (click)="checkHealth()">
-            Backend غير متصل (إعادة فحص)
+      </nav>
+
+      @if (!prefs().sidebarCollapsed) {
+        <div class="sidebar-footer">
+          <div class="badge badge-neutral">قراءة وتحليل فقط</div>
+          <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.4rem;">
+            Phase 07 — Authenticated
+          </div>
+        </div>
+      }
+    </aside>
+
+    <!-- Main Workspace -->
+    <div class="workspace">
+      <header class="topbar">
+        <div style="display: flex; align-items: center; gap: 0.75rem;">
+          <button
+            type="button"
+            class="btn btn-sm mobile-menu-btn"
+            (click)="toggleMobileNav()"
+            aria-label="فتح القائمة"
+          >
+            القائمة
           </button>
-        } @else {
-          <span class="badge badge-neutral">جاري فحص الاتصال...</span>
-        }
-      </div>
-    </header>
+          <span style="font-weight: 600; color: var(--text-secondary);">منصة مراقبة سوق الهدايا</span>
+        </div>
 
-    <main class="main-content">
-      <router-outlet />
-    </main>
+        <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
+          @if (prefs().includeMock) {
+            <span class="badge badge-warning">MOCK MODE</span>
+          }
+          @if (backendOnline() === true) {
+            <span class="badge badge-success">Backend متصل</span>
+          } @else if (backendOnline() === false) {
+            <button type="button" class="badge badge-danger" style="cursor: pointer;" (click)="checkHealth()">
+              Backend غير متصل (إعادة فحص)
+            </button>
+          } @else {
+            <span class="badge badge-neutral">جاري فحص الاتصال...</span>
+          }
+
+          @if (auth.user(); as u) {
+            <span class="badge badge-info mono">{{ u.username }} ({{ u.roles.join(', ') }})</span>
+            <button type="button" class="btn btn-sm" (click)="logout()">تسجيل الخروج</button>
+          }
+        </div>
+      </header>
+
+      <main class="main-content">
+        <router-outlet />
+      </main>
+    </div>
   </div>
-</div>
+}

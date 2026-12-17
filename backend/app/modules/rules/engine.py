@@ -32,7 +32,12 @@ from app.modules.marketplaces.policies import (
 )
 from app.modules.pricing.comparison_service import CrossMarketComparisonService
 from app.modules.rules.models import BuyRule, DryRunOpportunity
+from app.modules.users.models import User
 from app.modules.wallets.models import SimulatedWallet
+
+
+class PermissionDeniedError(PermissionError):
+    """Raised when a non-admin user attempts to access or modify another user's resource."""
 
 OpportunityDecision = Literal[
     "APPROVED_FOR_DRY_RUN",
@@ -108,6 +113,14 @@ class RuleEngineService:
     def __init__(self) -> None:
         self._comparison = CrossMarketComparisonService()
 
+    def _resolve_owner_user_id(self, db: Session, owner_user_id: int | None) -> int:
+        if owner_user_id is not None:
+            return owner_user_id
+        fallback = db.scalar(select(User.id).order_by(User.id.asc()).limit(1))
+        if fallback is None:
+            raise ValueError("owner_user_id is required; no user exists in database.")
+        return fallback
+
     def create_wallet(
         self,
         db: Session,
@@ -117,6 +130,7 @@ class RuleEngineService:
         role: str = "BUY_WALLET",
         currency: str = "TON",
         max_budget: Decimal,
+        owner_user_id: int | None = None,
         commit: bool = True,
     ) -> SimulatedWallet:
         if role not in {"BUY_WALLET", "TREASURY"}:
@@ -124,7 +138,9 @@ class RuleEngineService:
         normalized_currency = validate_supported_currency(currency)
         if max_budget < Decimal("0"):
             raise ValueError("max_budget cannot be negative.")
+        resolved_owner = self._resolve_owner_user_id(db, owner_user_id)
         wallet = SimulatedWallet(
+            owner_user_id=resolved_owner,
             code=code.strip(),
             name=name.strip(),
             role=role,
@@ -140,10 +156,19 @@ class RuleEngineService:
             db.refresh(wallet)
         return wallet
 
-    def list_wallets(self, db: Session) -> list[SimulatedWallet]:
-        return list(
-            db.scalars(select(SimulatedWallet).order_by(SimulatedWallet.id.asc())).all()
-        )
+    def list_wallets(
+        self,
+        db: Session,
+        *,
+        owner_user_id: int | None = None,
+        is_admin: bool = True,
+    ) -> list[SimulatedWallet]:
+        stmt = select(SimulatedWallet)
+        if not is_admin:
+            if owner_user_id is None:
+                return []
+            stmt = stmt.where(SimulatedWallet.owner_user_id == owner_user_id)
+        return list(db.scalars(stmt.order_by(SimulatedWallet.id.asc())).all())
 
     def create_rule(
         self,
@@ -161,18 +186,24 @@ class RuleEngineService:
         symbol: str | None = None,
         require_known_fees: bool = True,
         allow_mock: bool = False,
+        owner_user_id: int | None = None,
+        is_admin: bool = True,
         commit: bool = True,
     ) -> BuyRule:
         wallet = db.get(SimulatedWallet, wallet_id)
         if wallet is None:
             raise ValueError(f"Simulated wallet {wallet_id} not found.")
+        if not is_admin and owner_user_id is not None and wallet.owner_user_id != owner_user_id:
+            raise PermissionDeniedError("Cannot bind a BuyRule to another user's wallet.")
         normalized_currency = validate_supported_currency(currency)
         if max_buy_price <= Decimal("0"):
             raise ValueError("max_buy_price must be positive.")
         if min_discount_pct < Decimal("0") or min_expected_profit < Decimal("0"):
             raise ValueError("min_discount_pct and min_expected_profit must be non-negative.")
 
+        resolved_owner = owner_user_id if owner_user_id is not None else wallet.owner_user_id
         rule = BuyRule(
+            owner_user_id=resolved_owner,
             name=name.strip(),
             wallet_id=wallet_id,
             collection=collection.strip() if collection else None,
@@ -206,11 +237,15 @@ class RuleEngineService:
         require_known_fees: bool | None = None,
         allow_mock: bool | None = None,
         is_active: bool | None = None,
+        actor_user_id: int | None = None,
+        is_admin: bool = True,
         commit: bool = True,
     ) -> BuyRule | None:
         rule = db.get(BuyRule, rule_id)
         if rule is None:
             return None
+        if not is_admin and actor_user_id is not None and rule.owner_user_id != actor_user_id:
+            raise PermissionDeniedError("Cannot modify another user's BuyRule.")
         if name is not None:
             rule.name = name.strip()
         if max_buy_price is not None:
@@ -237,14 +272,19 @@ class RuleEngineService:
             db.refresh(rule)
         return rule
 
-    def list_rules(self, db: Session) -> list[BuyRule]:
-        return list(
-            db.scalars(
-                select(BuyRule)
-                .options(joinedload(BuyRule.wallet))
-                .order_by(BuyRule.id.asc())
-            ).all()
-        )
+    def list_rules(
+        self,
+        db: Session,
+        *,
+        owner_user_id: int | None = None,
+        is_admin: bool = True,
+    ) -> list[BuyRule]:
+        stmt = select(BuyRule).options(joinedload(BuyRule.wallet))
+        if not is_admin:
+            if owner_user_id is None:
+                return []
+            stmt = stmt.where(BuyRule.owner_user_id == owner_user_id)
+        return list(db.scalars(stmt.order_by(BuyRule.id.asc())).all())
 
     def evaluate_opportunity(
         self,
@@ -257,6 +297,8 @@ class RuleEngineService:
         ttl_map: Mapping[str, int] | None = None,
         clock_skew_tolerance_seconds: int = 0,
         now: datetime | None = None,
+        actor_user_id: int | None = None,
+        is_admin: bool = True,
         persist: bool = True,
         commit: bool = True,
     ) -> DryRunOpportunityView:
@@ -268,6 +310,8 @@ class RuleEngineService:
         rule = db.scalar(select(BuyRule).where(BuyRule.id == rule_id))
         if rule is None:
             raise ValueError(f"BuyRule {rule_id} not found.")
+        if not is_admin and actor_user_id is not None and rule.owner_user_id != actor_user_id:
+            raise PermissionDeniedError("Cannot evaluate another user's BuyRule.")
         if not rule.is_active:
             raise ValueError(f"BuyRule {rule_id} is inactive.")
 
@@ -279,6 +323,8 @@ class RuleEngineService:
         )
         if wallet is None:
             raise ValueError(f"Simulated wallet {rule.wallet_id} not found.")
+        if not is_admin and actor_user_id is not None and wallet.owner_user_id != actor_user_id:
+            raise PermissionDeniedError("Cannot use another user's wallet.")
 
         listing = db.scalar(
             select(MarketListing)
@@ -447,6 +493,7 @@ class RuleEngineService:
                 with db.begin_nested():
                     wallet.spent_dry_run = prior_spent + approved_total_cost
                     record = DryRunOpportunity(
+                        owner_user_id=rule.owner_user_id,
                         rule_id=rule.id,
                         listing_id=listing.id,
                         reference_listing_id=ref_listing_id,
@@ -471,6 +518,7 @@ class RuleEngineService:
                 decision = "REJECTED_DUPLICATE"
                 reasons = ["Opportunity already approved in dry-run for this rule and listing (DB unique constraint)."]
                 record = DryRunOpportunity(
+                    owner_user_id=rule.owner_user_id,
                     rule_id=rule.id,
                     listing_id=listing.id,
                     reference_listing_id=ref_listing_id,
@@ -492,6 +540,7 @@ class RuleEngineService:
                 db.flush()
         else:
             record = DryRunOpportunity(
+                owner_user_id=rule.owner_user_id,
                 rule_id=rule.id,
                 listing_id=listing.id,
                 reference_listing_id=ref_listing_id,
@@ -526,6 +575,8 @@ class RuleEngineService:
         decision: str | None = None,
         include_mock: bool = False,
         app_env: str = "development",
+        owner_user_id: int | None = None,
+        is_admin: bool = True,
         page: int = 1,
         page_size: int = 50,
     ) -> tuple[list[DryRunOpportunityView], int]:
@@ -536,6 +587,10 @@ class RuleEngineService:
             raise ValueError("page_size must be between 1 and 100.")
 
         conditions = [build_mock_filter(DryRunOpportunity.is_test_mock, include_mock)]
+        if not is_admin:
+            if owner_user_id is None:
+                return [], 0
+            conditions.append(DryRunOpportunity.owner_user_id == owner_user_id)
         if rule_id is not None:
             conditions.append(DryRunOpportunity.rule_id == rule_id)
         if decision:

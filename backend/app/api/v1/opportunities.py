@@ -3,13 +3,16 @@
 from datetime import datetime
 from decimal import Decimal
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.modules.rules.engine import RuleEngineService
+from app.modules.auth.audit import AuditService
+from app.modules.auth.dependencies import get_client_ip, require_roles
+from app.modules.rules.engine import PermissionDeniedError, RuleEngineService
+from app.modules.users.models import User
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 _service = RuleEngineService()
@@ -115,8 +118,12 @@ class PaginatedOpportunitiesSchema(BaseModel):
 
 
 @router.get("/wallets", response_model=list[WalletSchema])
-def list_wallets(db: Session = Depends(get_db)) -> list[WalletSchema]:
-    """List simulated buy wallets and treasury budgets (no keys/secrets)."""
+def list_wallets(
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
+    db: Session = Depends(get_db),
+) -> list[WalletSchema]:
+    """List simulated buy wallets and treasury budgets scoped by ownership."""
+    is_admin = "ADMIN" in current_user.role_codes
     return [
         WalletSchema(
             id=w.id,
@@ -129,15 +136,18 @@ def list_wallets(db: Session = Depends(get_db)) -> list[WalletSchema]:
             remaining_budget=w.remaining_budget,
             is_active=w.is_active,
         )
-        for w in _service.list_wallets(db)
+        for w in _service.list_wallets(db, owner_user_id=current_user.id, is_admin=is_admin)
     ]
 
 
 @router.post("/wallets", response_model=WalletSchema, status_code=201)
 def create_wallet(
-    payload: WalletCreateSchema, db: Session = Depends(get_db)
+    payload: WalletCreateSchema,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
 ) -> WalletSchema:
-    """Create a simulated buy wallet or treasury budget."""
+    """Create a simulated buy wallet or treasury budget owned by current_user."""
     try:
         w = _service.create_wallet(
             db,
@@ -146,10 +156,21 @@ def create_wallet(
             role=payload.role,
             currency=payload.currency,
             max_budget=payload.max_budget,
+            owner_user_id=current_user.id,
             commit=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    AuditService.log_event(
+        db,
+        actor_user_id=current_user.id,
+        action="WALLET_CREATED",
+        status="SUCCESS",
+        target_type="wallet",
+        target_id=str(w.id),
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
     return WalletSchema(
         id=w.id,
         code=w.code,
@@ -164,8 +185,12 @@ def create_wallet(
 
 
 @router.get("/rules", response_model=list[BuyRuleSchema])
-def list_rules(db: Session = Depends(get_db)) -> list[BuyRuleSchema]:
-    """List configured buy rules."""
+def list_rules(
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
+    db: Session = Depends(get_db),
+) -> list[BuyRuleSchema]:
+    """List configured buy rules scoped by ownership."""
+    is_admin = "ADMIN" in current_user.role_codes
     return [
         BuyRuleSchema(
             id=r.id,
@@ -184,15 +209,19 @@ def list_rules(db: Session = Depends(get_db)) -> list[BuyRuleSchema]:
             allow_mock=r.allow_mock,
             is_active=r.is_active,
         )
-        for r in _service.list_rules(db)
+        for r in _service.list_rules(db, owner_user_id=current_user.id, is_admin=is_admin)
     ]
 
 
 @router.post("/rules", response_model=BuyRuleSchema, status_code=201)
 def create_rule(
-    payload: BuyRuleCreateSchema, db: Session = Depends(get_db)
+    payload: BuyRuleCreateSchema,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
 ) -> BuyRuleSchema:
-    """Create a new buy evaluation rule."""
+    """Create a new buy evaluation rule bound to an owned wallet."""
+    is_admin = "ADMIN" in current_user.role_codes
     try:
         r = _service.create_rule(
             db,
@@ -208,10 +237,34 @@ def create_rule(
             symbol=payload.symbol,
             require_known_fees=payload.require_known_fees,
             allow_mock=payload.allow_mock,
+            owner_user_id=current_user.id,
+            is_admin=is_admin,
             commit=True,
         )
+    except PermissionDeniedError as exc:
+        AuditService.log_event(
+            db,
+            actor_user_id=current_user.id,
+            action="ACCESS_DENIED_CROSS_OWNER",
+            status="FAILURE",
+            target_type="wallet",
+            target_id=str(payload.wallet_id),
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    AuditService.log_event(
+        db,
+        actor_user_id=current_user.id,
+        action="RULE_CREATED",
+        status="SUCCESS",
+        target_type="rule",
+        target_id=str(r.id),
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
     return BuyRuleSchema(
         id=r.id,
         name=r.name,
@@ -233,9 +286,14 @@ def create_rule(
 
 @router.patch("/rules/{rule_id}", response_model=BuyRuleSchema)
 def update_rule(
-    rule_id: int, payload: BuyRuleUpdateSchema, db: Session = Depends(get_db)
+    rule_id: int,
+    payload: BuyRuleUpdateSchema,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
 ) -> BuyRuleSchema:
-    """Update an existing buy evaluation rule."""
+    """Update an existing buy evaluation rule (owner or ADMIN)."""
+    is_admin = "ADMIN" in current_user.role_codes
     try:
         r = _service.update_rule(
             db,
@@ -247,12 +305,36 @@ def update_rule(
             require_known_fees=payload.require_known_fees,
             allow_mock=payload.allow_mock,
             is_active=payload.is_active,
+            actor_user_id=current_user.id,
+            is_admin=is_admin,
             commit=True,
         )
+    except PermissionDeniedError as exc:
+        AuditService.log_event(
+            db,
+            actor_user_id=current_user.id,
+            action="ACCESS_DENIED_CROSS_OWNER",
+            status="FAILURE",
+            target_type="rule",
+            target_id=str(rule_id),
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     if r is None:
         raise HTTPException(status_code=404, detail="BuyRule not found.")
+    AuditService.log_event(
+        db,
+        actor_user_id=current_user.id,
+        action="RULE_UPDATED",
+        status="SUCCESS",
+        target_type="rule",
+        target_id=str(r.id),
+        ip_address=get_client_ip(request),
+    )
+    db.commit()
     return BuyRuleSchema(
         id=r.id,
         name=r.name,
@@ -274,10 +356,14 @@ def update_rule(
 
 @router.post("/evaluate", response_model=DryRunOpportunitySchema)
 def evaluate_opportunity(
-    payload: EvaluateRequestSchema, db: Session = Depends(get_db)
+    payload: EvaluateRequestSchema,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
 ) -> DryRunOpportunitySchema:
-    """Evaluate a listing against a BuyRule in strict dry-run mode (no real purchase)."""
+    """Evaluate a listing against a BuyRule in strict dry-run mode (owner or ADMIN)."""
     settings = get_settings()
+    is_admin = "ADMIN" in current_user.role_codes
     try:
         view = _service.evaluate_opportunity(
             db,
@@ -287,11 +373,36 @@ def evaluate_opportunity(
             app_env=settings.app_env,
             ttl_map=settings.source_freshness_ttl_seconds,
             clock_skew_tolerance_seconds=settings.clock_skew_tolerance_seconds,
+            actor_user_id=current_user.id,
+            is_admin=is_admin,
             persist=True,
             commit=True,
         )
+    except PermissionDeniedError as exc:
+        AuditService.log_event(
+            db,
+            actor_user_id=current_user.id,
+            action="ACCESS_DENIED_CROSS_OWNER",
+            status="FAILURE",
+            target_type="rule",
+            target_id=str(payload.rule_id),
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
+    AuditService.log_event(
+        db,
+        actor_user_id=current_user.id,
+        action="OPPORTUNITY_EVALUATED",
+        status="SUCCESS",
+        target_type="opportunity",
+        target_id=str(view.id),
+        ip_address=get_client_ip(request),
+        details={"decision": view.decision},
+    )
+    db.commit()
 
     return DryRunOpportunitySchema(
         id=view.id,
@@ -324,10 +435,12 @@ def list_opportunities(
     include_mock: bool = Query(default=False),
     page: int = Query(default=1),
     page_size: int = Query(default=50),
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
     db: Session = Depends(get_db),
 ) -> PaginatedOpportunitiesSchema:
-    """List dry-run opportunity evaluations and their decision reasons."""
+    """List dry-run opportunity evaluations scoped by ownership."""
     settings = get_settings()
+    is_admin = "ADMIN" in current_user.role_codes
     try:
         items, total = _service.list_opportunities(
             db,
@@ -335,6 +448,8 @@ def list_opportunities(
             decision=decision,
             include_mock=include_mock,
             app_env=settings.app_env,
+            owner_user_id=current_user.id,
+            is_admin=is_admin,
             page=page,
             page_size=page_size,
         )

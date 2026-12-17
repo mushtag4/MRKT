@@ -1,5 +1,5 @@
 import { DatePipe } from '@angular/common';
-import { Component, OnInit, inject, signal } from '@angular/core';
+import { Component, OnInit, computed, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
 import { forkJoin } from 'rxjs';
 import {
@@ -9,6 +9,7 @@ import {
   SimulatedWalletItem,
 } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
+import { AuthService } from '../../core/services/auth.service';
 import { PreferencesService } from '../../core/services/preferences.service';
 import { StatePanelComponent } from '../../shared/components/state-panel.component';
 import { StatusBadgeComponent } from '../../shared/components/status-badge.component';
@@ -69,7 +70,8 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
           </div>
         }
 
-        <form class="filters-bar" (ngSubmit)="createWallet()" style="margin-bottom: 0;">
+        @if (canWrite()) {
+          <form class="filters-bar" (ngSubmit)="createWallet()" style="margin-bottom: 0;">
           <div class="field">
             <label>كود المحفظة</label>
             <input class="input mono" [(ngModel)]="newWalletCode" name="newWalletCode" placeholder="buy_ton_1" required />
@@ -98,10 +100,12 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
             <input class="input mono" [(ngModel)]="newWalletBudget" name="newWalletBudget" placeholder="250.00" required />
           </div>
           <button type="submit" class="btn">إنشاء محفظة</button>
-        </form>
+          </form>
+        }
       </section>
 
-      <div class="grid-2" style="margin-bottom: 1.25rem;">
+      @if (canWrite()) {
+        <div class="grid-2" style="margin-bottom: 1.25rem;">
         <!-- Create Buy Rule -->
         <section class="card">
           <div class="card-header">
@@ -184,8 +188,9 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
               {{ actionError() }}
             </div>
           }
-        </section>
-      </div>
+          </section>
+        </div>
+      }
 
       <!-- Evaluated Opportunities Table -->
       <section class="card">
@@ -252,9 +257,11 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
 })
 export class OpportunitiesComponent implements OnInit {
   private readonly api = inject(MrktApiService);
+  private readonly auth = inject(AuthService);
   private readonly prefsService = inject(PreferencesService);
 
   readonly prefs = this.prefsService.prefs;
+  readonly canWrite = computed(() => this.auth.hasAnyRole(['ADMIN', 'OPERATOR']));
   readonly loading = signal(true);
   readonly error = signal<ApiErrorInfo | null>(null);
   readonly actionError = signal<string | null>(null);

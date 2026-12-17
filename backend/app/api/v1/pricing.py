@@ -10,9 +10,11 @@ from sqlalchemy.orm import Session
 from app.api.v1.listings import ListingViewSchema, _to_schema
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.modules.auth.dependencies import require_roles
 from app.modules.pricing.comparison_service import CrossMarketComparisonService
 from app.modules.pricing.floor_service import FloorPriceService
 from app.modules.pricing.history_service import PriceHistoryService
+from app.modules.users.models import User
 
 router = APIRouter(prefix="/pricing", tags=["pricing"])
 _floor_service = FloorPriceService()
@@ -102,6 +104,7 @@ def get_floors(
     currency: str | None = Query(default=None),
     source_code: str | None = Query(default=None),
     include_mock: bool = Query(default=False),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> FloorPriceResponseSchema:
     """Calculate floor prices grouped by (Aggregation Level + Currency + Source)."""
@@ -162,6 +165,7 @@ def compare_listing(
     listing_id: int = Query(..., ge=1),
     reference_sources: list[str] | None = Query(default=None),
     include_mock: bool = Query(default=False),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> CrossMarketComparisonSchema:
     """Compare a candidate listing against fresh exact-matched listings in other sources."""
@@ -270,6 +274,7 @@ def get_history_query(
     to_ts: datetime | None = Query(default=None),
     include_mock: bool = Query(default=False),
     limit: int = Query(default=100),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> PriceHistoryResponseSchema:
     """Return price history separated by source and currency (query param variant)."""
@@ -296,6 +301,7 @@ def get_history_path(
     to_ts: datetime | None = Query(default=None),
     include_mock: bool = Query(default=False),
     limit: int = Query(default=100),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> PriceHistoryResponseSchema:
     """Return price history separated by source and currency (path param variant)."""

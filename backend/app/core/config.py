@@ -32,6 +32,14 @@ class Settings(BaseSettings):
     source_freshness_ttl_seconds: dict[str, int] = Field(default_factory=dict)
     clock_skew_tolerance_seconds: int = 0
 
+    # Authentication & JWT (no default secret allowed)
+    jwt_secret_key: str | None = None
+    jwt_algorithm: str = "HS256"
+    access_token_expire_minutes: int = 15
+    refresh_token_expire_days: int = 7
+    auth_cookie_name: str = "mrkt_refresh_token"
+    csrf_cookie_name: str = "mrkt_csrf_token"
+
 
 @lru_cache
 def get_settings() -> Settings:

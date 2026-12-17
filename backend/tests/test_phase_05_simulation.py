@@ -18,6 +18,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.database import engine, get_db
 from app.main import app
+from app.modules.auth.security import create_access_token
 from app.modules.listings.models import MarketListing
 from app.modules.marketplaces.models import IngestionRun, MarketDataSource, SourceStatus
 from app.modules.marketplaces.simulation import (
@@ -25,6 +26,8 @@ from app.modules.marketplaces.simulation import (
     run_controlled_simulation,
 )
 from app.modules.pricing.models import PriceObservation
+from app.modules.users.bootstrap import ensure_default_roles
+from app.modules.users.models import User, UserRole
 
 
 @pytest.fixture
@@ -49,20 +52,36 @@ def api_client(
         app_env="development",
         source_freshness_ttl_seconds=SIMULATION_TTL_MAP,
         clock_skew_tolerance_seconds=0,
+        jwt_secret_key="p05_" + "k" * 40,
     )
     for mod in (
         "app.api.v1.listings.get_settings",
         "app.api.v1.pricing.get_settings",
         "app.api.v1.monitoring.get_settings",
+        "app.modules.auth.dependencies.get_settings",
     ):
         monkeypatch.setattr(mod, lambda s=settings: s)
+
+    roles = ensure_default_roles(db_session)
+    user = User(
+        email="p05_admin@example.com",
+        username="p05_admin",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+        is_active=True,
+        is_superuser=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=roles["ADMIN"].id))
+    db_session.flush()
+    token = create_access_token(subject_user_id=user.id, roles=["ADMIN"], settings=settings)
 
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
             yield client
     finally:
         app.dependency_overrides.pop(get_db, None)

@@ -38,6 +38,12 @@ class BuyRule(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
     wallet_id: Mapped[int] = mapped_column(
         ForeignKey("simulated_wallets.id", ondelete="RESTRICT"),
@@ -99,6 +105,12 @@ class DryRunOpportunity(Base):
     )
 
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    owner_user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
     rule_id: Mapped[int] = mapped_column(
         BigInteger,
         ForeignKey("buy_rules.id", ondelete="RESTRICT"),

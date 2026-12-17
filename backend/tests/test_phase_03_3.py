@@ -17,6 +17,7 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.database import engine, get_db
 from app.main import app
+from app.modules.auth.security import create_access_token
 from app.modules.gifts.models import GiftCollection, GiftIdentityModel
 from app.modules.listings.models import MarketListing
 from app.modules.listings.query_service import ListingsQueryService
@@ -50,6 +51,8 @@ from app.modules.pricing.comparison_service import (
 from app.modules.pricing.floor_service import FloorPriceService
 from app.modules.pricing.history_service import PriceHistoryService
 from app.modules.pricing.models import PriceObservation
+from app.modules.users.bootstrap import ensure_default_roles
+from app.modules.users.models import User, UserRole
 
 
 @pytest.fixture
@@ -68,15 +71,33 @@ def db_session() -> Generator[Session, None, None]:
 
 
 @pytest.fixture
-def api_client(db_session: Session) -> Generator[TestClient, None, None]:
-    """Provide FastAPI TestClient wired to the rolled-back PostgreSQL session."""
+def api_client(
+    db_session: Session, monkeypatch: pytest.MonkeyPatch
+) -> Generator[TestClient, None, None]:
+    """Provide FastAPI TestClient wired to the rolled-back PostgreSQL session with ADMIN JWT."""
+    roles = ensure_default_roles(db_session)
+    user = User(
+        email="p33_admin@example.com",
+        username="p33_admin",
+        password_hash="$argon2id$v=19$m=65536,t=3,p=4$test$test",
+        is_active=True,
+        is_superuser=True,
+    )
+    db_session.add(user)
+    db_session.flush()
+    db_session.add(UserRole(user_id=user.id, role_id=roles["ADMIN"].id))
+    db_session.flush()
+
+    auth_cfg = Settings(jwt_secret_key="p33_" + "k" * 40)
+    monkeypatch.setattr("app.modules.auth.dependencies.get_settings", lambda s=auth_cfg: s)
+    token = create_access_token(subject_user_id=user.id, roles=["ADMIN"], settings=auth_cfg)
 
     def _override_get_db() -> Generator[Session, None, None]:
         yield db_session
 
     app.dependency_overrides[get_db] = _override_get_db
     try:
-        with TestClient(app) as client:
+        with TestClient(app, headers={"Authorization": f"Bearer {token}"}) as client:
             yield client
     finally:
         app.dependency_overrides.pop(get_db, None)

@@ -1,9 +1,11 @@
-import { provideHttpClient } from '@angular/common/http';
+import { provideHttpClient, withInterceptors } from '@angular/common/http';
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { TestBed } from '@angular/core/testing';
 import { provideRouter } from '@angular/router';
 import { App } from './app';
 import { routes } from './app.routes';
+import { authInterceptor } from './core/interceptors/auth.interceptor';
+import { AuthService } from './core/services/auth.service';
 import { MrktApiService } from './core/services/mrkt-api.service';
 import { PreferencesService } from './core/services/preferences.service';
 import { ComparisonComponent } from './features/comparison/comparison.component';
@@ -32,7 +34,11 @@ describe('MRKT Phase 04 Frontend', () => {
         SettingsComponent,
         PriceChartComponent,
       ],
-      providers: [provideRouter(routes), provideHttpClient(), provideHttpClientTesting()],
+      providers: [
+        provideRouter(routes),
+        provideHttpClient(withInterceptors([authInterceptor])),
+        provideHttpClientTesting(),
+      ],
     }).compileComponents();
   });
 
@@ -40,8 +46,25 @@ describe('MRKT Phase 04 Frontend', () => {
     TestBed.inject(HttpTestingController).verify();
   });
 
-  it('creates App shell and checks backend health', () => {
+  it('creates App shell when authenticated and checks backend health', () => {
     const httpMock = TestBed.inject(HttpTestingController);
+    const auth = TestBed.inject(AuthService);
+
+    auth.login({ identifier: 'mrkt_admin', password: 'Password!2026' }).subscribe();
+    httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+      access_token: 'tok-1',
+      token_type: 'bearer',
+      expires_in: 900,
+      csrf_token: 'csrf-1',
+      user: {
+        id: 1,
+        email: 'admin@example.com',
+        username: 'mrkt_admin',
+        is_active: true,
+        roles: ['ADMIN'],
+      },
+    });
+
     const fixture = TestBed.createComponent(App);
     fixture.detectChanges();
 
@@ -53,6 +76,7 @@ describe('MRKT Phase 04 Frontend', () => {
     const compiled = fixture.nativeElement as HTMLElement;
     expect(compiled.textContent).toContain('MRKT');
     expect(compiled.textContent).toContain('Backend متصل');
+    expect(compiled.textContent).toContain('mrkt_admin');
   });
 
   it('MrktApiService calls all Phase 03.3 endpoints with expected parameters', () => {

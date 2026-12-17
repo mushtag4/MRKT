@@ -10,9 +10,11 @@ from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
+from app.modules.auth.dependencies import require_roles
 from app.modules.listings.query_service import ListingsQueryService, ListingView
 from app.modules.marketplaces.contracts import ListingStatus
 from app.modules.marketplaces.policies import FreshnessStatus
+from app.modules.users.models import User
 
 router = APIRouter(prefix="/listings", tags=["listings"])
 _service = ListingsQueryService()
@@ -92,6 +94,7 @@ def list_listings(
     sort_order: Literal["asc", "desc"] = Query(default="asc"),
     page: int = Query(default=1),
     page_size: int = Query(default=20),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> PaginatedListingsSchema:
     """Query active market listings with filtering, freshness, and stable pagination."""
@@ -133,6 +136,7 @@ def list_listings(
 def get_listing(
     listing_id: int,
     include_mock: bool = Query(default=False),
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST", "VIEWER")),
     db: Session = Depends(get_db),
 ) -> ListingViewSchema:
     """Fetch a single listing by ID."""
