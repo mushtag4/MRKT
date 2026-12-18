@@ -6,7 +6,18 @@ No private keys, seed phrases, or wallet credentials are ever stored.
 from datetime import datetime, timezone
 from decimal import Decimal
 
-from sqlalchemy import BigInteger, Boolean, CheckConstraint, DateTime, ForeignKey, Numeric, String
+from sqlalchemy import (
+    BigInteger,
+    Boolean,
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    Numeric,
+    SmallInteger,
+    String,
+    text,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.core.database import Base
@@ -59,3 +70,57 @@ class SimulatedWallet(Base):
     def remaining_budget(self) -> Decimal:
         """Return remaining simulated budget for this wallet."""
         return self.max_budget - self.spent_dry_run
+
+
+class LinkedTonWallet(Base):
+    """Non-custodial TON wallet linked to an MRKT user via TON Proof (no keys/seeds)."""
+
+    __tablename__ = "linked_ton_wallets"
+    __table_args__ = (
+        CheckConstraint("chain_id IN (-239, -3)", name="ck_linked_ton_wallets_chain_id_valid"),
+        CheckConstraint("workchain IN (0, -1)", name="ck_linked_ton_wallets_workchain_valid"),
+        CheckConstraint(
+            "wallet_version IN ('wallet_v3r2', 'wallet_v4r2', 'wallet_v5r1')",
+            name="ck_linked_ton_wallets_version_valid",
+        ),
+        CheckConstraint(
+            "(is_active IS TRUE AND unlinked_at IS NULL) "
+            "OR (is_active IS FALSE AND unlinked_at IS NOT NULL)",
+            name="ck_linked_ton_wallets_active_unlinked_consistency",
+        ),
+        Index(
+            "uq_linked_ton_wallets_active_address",
+            "public_address",
+            "chain_id",
+            unique=True,
+            postgresql_where=text("is_active IS TRUE"),
+        ),
+        Index("ix_linked_ton_wallets_user_active", "user_id", "is_active"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    user_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("users.id", ondelete="RESTRICT"),
+        nullable=False,
+    )
+    public_address: Mapped[str] = mapped_column(String(128), nullable=False)
+    workchain: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    chain_id: Mapped[int] = mapped_column(SmallInteger, nullable=False)
+    wallet_version: Mapped[str] = mapped_column(String(32), nullable=False)
+    wallet_app: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    public_key: Mapped[str] = mapped_column(String(64), nullable=False)
+    state_init_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    ton_proof_verified_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False
+    )
+    is_active: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
+    )
+    unlinked_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
