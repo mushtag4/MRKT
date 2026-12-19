@@ -30,24 +30,8 @@ class Settings(BaseSettings):
     redis_url: str = "redis://localhost:6379/0"
     redis_socket_connect_timeout_seconds: float = Field(default=2.0, gt=0)
     redis_socket_timeout_seconds: float = Field(default=2.0, gt=0)
-    ton_wallet_rl_probe_interval_seconds: float = Field(default=5.0, gt=0)
-    ton_wallet_rl_probe_timeout_seconds: float = Field(default=2.0, gt=0)
-    ton_wallet_rl_grace_period_seconds: float = Field(default=60.0, gt=0)
-    ton_wallet_rl_max_in_process_keys: int = Field(default=10_000, ge=1)
-    ton_wallet_rl_worker_count: int | None = Field(default=None, ge=1)
-    ton_wallet_rl_fallback_challenge_limit: int = Field(default=3, ge=1)
-    ton_wallet_rl_fallback_verify_limit: int = Field(default=3, ge=1)
-    ton_wallet_rl_fallback_list_limit: int = Field(default=10, ge=1)
-    ton_wallet_rl_fallback_unlink_limit: int = Field(default=3, ge=1)
-    ton_wallet_rl_fallback_balance_limit: int = Field(default=4, ge=1)
-
     source_freshness_ttl_seconds: dict[str, int] = Field(default_factory=dict)
     clock_skew_tolerance_seconds: int = 0
-    tonconnect_expected_domain: str | None = None
-    toncenter_mainnet_rpc_url: str = "https://toncenter.com/api/v2"
-    toncenter_testnet_rpc_url: str = "https://testnet.toncenter.com/api/v2"
-    ton_rpc_timeout_seconds: float = 5.0
-    ton_balance_cache_ttl_seconds: int = 15
 
     # Authentication & JWT (no default secret allowed)
     jwt_secret_key: str | None = None

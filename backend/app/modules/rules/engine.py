@@ -1,9 +1,4 @@
-"""Rule Engine & Dry-run Buy Opportunity Simulator (Phase 06).
-
-Evaluates market listings against configurable BuyRule criteria and isolated
-SimulatedWallet budgets using Decimal arithmetic only.
-Never executes real purchases, transfers, or external wallet calls.
-"""
+"""Rule Engine & V1 Opportunity Evaluator (bound to TelegramAccounts, zero virtual wallets)."""
 
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -16,6 +11,8 @@ from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session, joinedload
 
+from app.modules.accounts.models import TelegramAccount
+from app.modules.execution.service import AccountAllocationService
 from app.modules.gifts.models import GiftIdentityModel
 from app.modules.listings.models import MarketListing
 from app.modules.marketplaces.contracts import ListingStatus
@@ -32,14 +29,13 @@ from app.modules.marketplaces.policies import (
 )
 from app.modules.pricing.comparison_service import CrossMarketComparisonService
 from app.modules.pricing.fx import FxRateQuote
-from app.modules.pricing.models import FxTransactionLink
-from app.modules.rules.models import BuyRule, DryRunOpportunity, SystemControlState
+from app.modules.rules.models import BuyRule, BuyRuleAccount, DryRunOpportunity, SystemControlState
 from app.modules.users.models import User
-from app.modules.wallets.models import SimulatedWallet
 
 
 class PermissionDeniedError(PermissionError):
     """Raised when a non-admin user attempts to access or modify another user's resource."""
+
 
 OpportunityDecision = Literal[
     "APPROVED_FOR_DRY_RUN",
@@ -47,7 +43,10 @@ OpportunityDecision = Literal[
     "REJECTED_DISCOUNT",
     "REJECTED_PROFIT",
     "REJECTED_ROI",
-    "REJECTED_BUDGET",
+    "REJECTED_NO_ELIGIBLE_ACCOUNT",
+    "REJECTED_INSUFFICIENT_BALANCE",
+    "REJECTED_ACCOUNT_CONFLICT",
+    "REJECTED_ACCOUNT_DISCONNECTED",
     "REJECTED_CURRENCY",
     "REJECTED_STALE_DATA",
     "REJECTED_DUPLICATE",
@@ -58,16 +57,15 @@ OpportunityDecision = Literal[
 
 @dataclass(frozen=True, slots=True)
 class DryRunOpportunityView:
-    """Serialized view of a dry-run opportunity evaluation."""
+    """Serialized view of an opportunity evaluation and allocated Telegram account."""
 
     id: int | None
     rule_id: int
     rule_name: str
     listing_id: int
     reference_listing_id: int | None
-    wallet_id: int
-    wallet_code: str
-    wallet_remaining_budget: Decimal
+    selected_account_id: int | None
+    selected_account_code: str | None
     decision: OpportunityDecision
     currency: str
     candidate_price: Decimal
@@ -82,29 +80,19 @@ class DryRunOpportunityView:
     evaluated_at: datetime
 
 
-V1_RULE_ANCHOR_PREFIX = "__v1_rule_anchor_"
-
-
-def is_v1_anchor_wallet(wallet: SimulatedWallet) -> bool:
-    """Return True when wallet row exists purely as a DB FK compatibility anchor for BuyRule."""
-    return wallet.code.startswith(V1_RULE_ANCHOR_PREFIX)
-
-
 def _to_opportunity_view(
     row: DryRunOpportunity,
     rule_name: str,
-    wallet: SimulatedWallet,
+    account: TelegramAccount | None,
 ) -> DryRunOpportunityView:
-    anchor = is_v1_anchor_wallet(wallet)
     return DryRunOpportunityView(
         id=row.id,
         rule_id=row.rule_id,
         rule_name=rule_name,
         listing_id=row.listing_id,
         reference_listing_id=row.reference_listing_id,
-        wallet_id=row.wallet_id,
-        wallet_code="V1_ACCOUNT_ALLOCATION" if anchor else wallet.code,
-        wallet_remaining_budget=Decimal("0") if anchor else wallet.remaining_budget,
+        selected_account_id=row.selected_account_id,
+        selected_account_code=account.account_code if account is not None else None,
         decision=row.decision,  # type: ignore[arg-type]
         currency=row.currency,
         candidate_price=row.candidate_price,
@@ -121,7 +109,7 @@ def _to_opportunity_view(
 
 
 class RuleEngineService:
-    """Evaluates buy opportunities in strict dry-run mode."""
+    """Evaluates buy opportunities against BuyRules and eligible TelegramAccounts."""
 
     def __init__(self) -> None:
         self._comparison = CrossMarketComparisonService()
@@ -134,94 +122,43 @@ class RuleEngineService:
             raise ValueError("owner_user_id is required; no user exists in database.")
         return fallback
 
-    def create_wallet(
+    def _sync_rule_accounts(
         self,
         db: Session,
         *,
-        code: str,
-        name: str,
-        role: str = "BUY_WALLET",
-        currency: str = "TON",
-        max_budget: Decimal,
-        owner_user_id: int | None = None,
-        commit: bool = True,
-    ) -> SimulatedWallet:
-        if role not in {"BUY_WALLET", "TREASURY"}:
-            raise ValueError("role must be BUY_WALLET or TREASURY.")
-        normalized_currency = validate_supported_currency(currency)
-        if max_budget < Decimal("0"):
-            raise ValueError("max_budget cannot be negative.")
-        resolved_owner = self._resolve_owner_user_id(db, owner_user_id)
-        wallet = SimulatedWallet(
-            owner_user_id=resolved_owner,
-            code=code.strip(),
-            name=name.strip(),
-            role=role,
-            currency=normalized_currency,
-            max_budget=max_budget,
-            spent_dry_run=Decimal("0"),
-            is_active=True,
-        )
-        db.add(wallet)
+        rule: BuyRule,
+        allowed_account_ids: list[int],
+        owner_user_id: int,
+        is_admin: bool,
+    ) -> None:
+        # Clear existing links and bind validated eligible accounts
+        rule.account_links.clear()
         db.flush()
-        if commit:
-            db.commit()
-            db.refresh(wallet)
-        return wallet
-
-    def list_wallets(
-        self,
-        db: Session,
-        *,
-        owner_user_id: int | None = None,
-        is_admin: bool = True,
-    ) -> list[SimulatedWallet]:
-        stmt = select(SimulatedWallet)
-        if not is_admin:
-            if owner_user_id is None:
-                return []
-            stmt = stmt.where(SimulatedWallet.owner_user_id == owner_user_id)
-        return list(db.scalars(stmt.order_by(SimulatedWallet.id.asc())).all())
-
-    def _resolve_or_create_scope_anchor_wallet(
-        self,
-        db: Session,
-        *,
-        owner_user_id: int | None,
-        currency: str,
-    ) -> SimulatedWallet:
-        """Resolve an internal non-operational FK anchor row so BuyRule works without virtual wallets.
-
-        Preserves existing `buy_rules.wallet_id -> simulated_wallets.id` FK without DB migrations.
-        """
-        resolved_owner = self._resolve_owner_user_id(db, owner_user_id)
-        normalized_currency = validate_supported_currency(currency)
-        anchor_code = f"{V1_RULE_ANCHOR_PREFIX}{resolved_owner}_{normalized_currency}"
-        existing = db.scalar(
-            select(SimulatedWallet).where(SimulatedWallet.code == anchor_code)
-        )
-        if existing is not None:
-            return existing
-        anchor = SimulatedWallet(
-            owner_user_id=resolved_owner,
-            code=anchor_code,
-            name="V1 Rule Scope Compatibility Anchor",
-            role="BUY_WALLET",
-            currency=normalized_currency,
-            max_budget=Decimal("0"),
-            spent_dry_run=Decimal("0"),
-            is_active=True,
-        )
-        db.add(anchor)
+        seen: set[int] = set()
+        for priority, acc_id in enumerate(allowed_account_ids):
+            if acc_id in seen:
+                continue
+            seen.add(acc_id)
+            acc = db.get(TelegramAccount, acc_id)
+            if acc is None:
+                raise ValueError(f"TelegramAccount {acc_id} not found.")
+            if not is_admin and acc.owner_user_id != owner_user_id:
+                raise PermissionDeniedError("Cannot bind a BuyRule to another user's Telegram account.")
+            rule.account_links.append(
+                BuyRuleAccount(
+                    rule_id=rule.id,
+                    account_id=acc.id,
+                    priority=priority,
+                    is_allowed=True,
+                )
+            )
         db.flush()
-        return anchor
 
     def create_rule(
         self,
         db: Session,
         *,
         name: str,
-        wallet_id: int | None = None,
         currency: str,
         max_buy_price: Decimal,
         min_discount_pct: Decimal = Decimal("0.00"),
@@ -233,6 +170,8 @@ class RuleEngineService:
         model: str | None = None,
         backdrop: str | None = None,
         symbol: str | None = None,
+        gift_number: int | None = None,
+        allowed_account_ids: list[int] | None = None,
         require_known_fees: bool = True,
         allow_mock: bool = False,
         owner_user_id: int | None = None,
@@ -240,35 +179,24 @@ class RuleEngineService:
         commit: bool = True,
     ) -> BuyRule:
         normalized_currency = validate_supported_currency(currency)
-        if wallet_id is not None:
-            wallet = db.get(SimulatedWallet, wallet_id)
-            if wallet is None:
-                raise ValueError(f"Simulated wallet {wallet_id} not found.")
-            if not is_admin and owner_user_id is not None and wallet.owner_user_id != owner_user_id:
-                raise PermissionDeniedError("Cannot bind a BuyRule to another user's wallet.")
-            resolved_owner = owner_user_id if owner_user_id is not None else wallet.owner_user_id
-        else:
-            wallet = self._resolve_or_create_scope_anchor_wallet(
-                db,
-                owner_user_id=owner_user_id,
-                currency=normalized_currency,
-            )
-            resolved_owner = wallet.owner_user_id
+        resolved_owner = self._resolve_owner_user_id(db, owner_user_id)
         if max_buy_price <= Decimal("0"):
             raise ValueError("max_buy_price must be positive.")
         if min_discount_pct < Decimal("0") or min_expected_profit < Decimal("0"):
             raise ValueError("min_discount_pct and min_expected_profit must be non-negative.")
         if min_roi_pct < Decimal("0") or transaction_cost < Decimal("0") or conversion_cost < Decimal("0"):
             raise ValueError("min_roi_pct, transaction_cost, and conversion_cost must be non-negative.")
+        if gift_number is not None and gift_number <= 0:
+            raise ValueError("gift_number must be positive.")
 
         rule = BuyRule(
             owner_user_id=resolved_owner,
             name=name.strip(),
-            wallet_id=wallet.id,
             collection=collection.strip() if collection else None,
             model=model.strip() if model else None,
             backdrop=backdrop.strip() if backdrop else None,
             symbol=symbol.strip() if symbol else None,
+            gift_number=gift_number,
             currency=normalized_currency,
             max_buy_price=max_buy_price,
             min_discount_pct=min_discount_pct,
@@ -282,6 +210,14 @@ class RuleEngineService:
         )
         db.add(rule)
         db.flush()
+        if allowed_account_ids is not None:
+            self._sync_rule_accounts(
+                db,
+                rule=rule,
+                allowed_account_ids=allowed_account_ids,
+                owner_user_id=resolved_owner,
+                is_admin=is_admin,
+            )
         if commit:
             db.commit()
             db.refresh(rule)
@@ -293,6 +229,8 @@ class RuleEngineService:
         rule_id: int,
         *,
         name: str | None = None,
+        gift_number: int | None = None,
+        allowed_account_ids: list[int] | None = None,
         max_buy_price: Decimal | None = None,
         min_discount_pct: Decimal | None = None,
         min_expected_profit: Decimal | None = None,
@@ -306,13 +244,21 @@ class RuleEngineService:
         is_admin: bool = True,
         commit: bool = True,
     ) -> BuyRule | None:
-        rule = db.get(BuyRule, rule_id)
+        rule = db.scalar(
+            select(BuyRule)
+            .options(joinedload(BuyRule.account_links).joinedload(BuyRuleAccount.account))
+            .where(BuyRule.id == rule_id)
+        )
         if rule is None:
             return None
         if not is_admin and actor_user_id is not None and rule.owner_user_id != actor_user_id:
             raise PermissionDeniedError("Cannot modify another user's BuyRule.")
         if name is not None:
             rule.name = name.strip()
+        if gift_number is not None:
+            if gift_number <= 0:
+                raise ValueError("gift_number must be positive.")
+            rule.gift_number = gift_number
         if max_buy_price is not None:
             if max_buy_price <= Decimal("0"):
                 raise ValueError("max_buy_price must be positive.")
@@ -343,6 +289,14 @@ class RuleEngineService:
             rule.allow_mock = allow_mock
         if is_active is not None:
             rule.is_active = is_active
+        if allowed_account_ids is not None:
+            self._sync_rule_accounts(
+                db,
+                rule=rule,
+                allowed_account_ids=allowed_account_ids,
+                owner_user_id=rule.owner_user_id,
+                is_admin=is_admin,
+            )
         db.flush()
         if commit:
             db.commit()
@@ -359,8 +313,12 @@ class RuleEngineService:
         is_admin: bool = True,
         commit: bool = True,
     ) -> BuyRule | None:
-        """Clone an existing BuyRule safely with a new ID, inactive state, and zero history."""
-        source = db.get(BuyRule, rule_id)
+        """Clone an existing BuyRule safely with its allowed accounts, inactive state, and zero history."""
+        source = db.scalar(
+            select(BuyRule)
+            .options(joinedload(BuyRule.account_links))
+            .where(BuyRule.id == rule_id)
+        )
         if source is None:
             return None
         if not is_admin and actor_user_id is not None and source.owner_user_id != actor_user_id:
@@ -369,11 +327,11 @@ class RuleEngineService:
         cloned = BuyRule(
             owner_user_id=source.owner_user_id,
             name=cloned_name,
-            wallet_id=source.wallet_id,
             collection=source.collection,
             model=source.model,
             backdrop=source.backdrop,
             symbol=source.symbol,
+            gift_number=source.gift_number,
             currency=source.currency,
             max_buy_price=source.max_buy_price,
             min_discount_pct=source.min_discount_pct,
@@ -386,6 +344,17 @@ class RuleEngineService:
             is_active=False,
         )
         db.add(cloned)
+        db.flush()
+        for lnk in source.account_links:
+            if lnk.is_allowed:
+                db.add(
+                    BuyRuleAccount(
+                        rule_id=cloned.id,
+                        account_id=lnk.account_id,
+                        priority=lnk.priority,
+                        is_allowed=True,
+                    )
+                )
         db.flush()
         if commit:
             db.commit()
@@ -425,7 +394,7 @@ class RuleEngineService:
         actor_user_id: int,
         commit: bool = True,
     ) -> SystemControlState:
-        """Atomically enable or disable the Global Kill Switch (does not cancel pending records)."""
+        """Atomically enable or disable the Global Kill Switch."""
         row = self.get_kill_switch_state(db, for_update=True)
         row.kill_switch_enabled = enabled
         row.reason = reason.strip() if reason and reason.strip() else None
@@ -444,12 +413,14 @@ class RuleEngineService:
         owner_user_id: int | None = None,
         is_admin: bool = True,
     ) -> list[BuyRule]:
-        stmt = select(BuyRule).options(joinedload(BuyRule.wallet))
+        stmt = select(BuyRule).options(
+            joinedload(BuyRule.account_links).joinedload(BuyRuleAccount.account)
+        )
         if not is_admin:
             if owner_user_id is None:
                 return []
             stmt = stmt.where(BuyRule.owner_user_id == owner_user_id)
-        return list(db.scalars(stmt.order_by(BuyRule.id.asc())).all())
+        return list(db.scalars(stmt.order_by(BuyRule.id.asc())).unique().all())
 
     def evaluate_opportunity(
         self,
@@ -468,29 +439,22 @@ class RuleEngineService:
         persist: bool = True,
         commit: bool = True,
     ) -> DryRunOpportunityView:
-        """Evaluate a single listing against a BuyRule in strict dry-run mode."""
+        """Evaluate a listing against a BuyRule and run Automatic Account Allocation."""
         validate_mock_inclusion(include_mock, app_env)
         now_utc = ensure_utc(now or datetime.now(timezone.utc))
         effective_ttl = ttl_map or {}
 
-        rule = db.scalar(select(BuyRule).where(BuyRule.id == rule_id))
+        rule = db.scalar(
+            select(BuyRule)
+            .options(joinedload(BuyRule.account_links).joinedload(BuyRuleAccount.account))
+            .where(BuyRule.id == rule_id)
+        )
         if rule is None:
             raise ValueError(f"BuyRule {rule_id} not found.")
         if not is_admin and actor_user_id is not None and rule.owner_user_id != actor_user_id:
             raise PermissionDeniedError("Cannot evaluate another user's BuyRule.")
         if not rule.is_active:
             raise ValueError(f"BuyRule {rule_id} is inactive.")
-
-        # Lock the assigned wallet row FOR UPDATE inside the active transaction
-        wallet = db.scalar(
-            select(SimulatedWallet)
-            .where(SimulatedWallet.id == rule.wallet_id)
-            .with_for_update()
-        )
-        if wallet is None:
-            raise ValueError(f"Simulated wallet {rule.wallet_id} not found.")
-        if not is_admin and actor_user_id is not None and wallet.owner_user_id != actor_user_id:
-            raise PermissionDeniedError("Cannot use another user's wallet.")
 
         listing = db.scalar(
             select(MarketListing)
@@ -512,7 +476,7 @@ class RuleEngineService:
         decision: OpportunityDecision
         reasons: list[str] = []
         ref_listing_id: int | None = None
-        fx_snapshot_id: int | None = None
+        selected_account: TelegramAccount | None = None
         ref_price: Decimal | None = None
         price_diff: Decimal | None = None
         discount_pct: Decimal | None = None
@@ -520,10 +484,8 @@ class RuleEngineService:
         expected_net_profit: Decimal | None = None
         expected_roi_pct: Decimal | None = None
 
-        # 0. Global Kill Switch check locked FOR UPDATE to prevent concurrent bypass
         control_state = self.get_kill_switch_state(db, for_update=True)
 
-        # 1. Duplicate check (previous APPROVED_FOR_DRY_RUN for same rule + listing)
         existing_approved = db.scalar(
             select(DryRunOpportunity.id).where(
                 DryRunOpportunity.rule_id == rule.id,
@@ -532,7 +494,6 @@ class RuleEngineService:
             )
         )
 
-        # 2. Availability & Freshness check
         is_expired = (
             listing.expires_at is not None and ensure_utc(listing.expires_at) <= now_utc
         )
@@ -551,7 +512,7 @@ class RuleEngineService:
             )
         elif existing_approved is not None:
             decision = "REJECTED_DUPLICATE"
-            reasons.append("Opportunity already approved in dry-run for this rule and listing.")
+            reasons.append("Opportunity already approved for this rule and listing.")
         elif (
             listing.status != ListingStatus.ACTIVE.value
             or is_expired
@@ -568,13 +529,10 @@ class RuleEngineService:
         elif not self._matches_rule_attributes(rule, listing):
             decision = "INSUFFICIENT_DATA"
             reasons.append("Listing gift attributes do not match the rule's target filters.")
-        elif listing.currency != rule.currency or wallet.currency != rule.currency:
+        elif listing.currency != rule.currency:
             decision = "REJECTED_CURRENCY"
-            reasons.append(
-                f"Currency mismatch: listing={listing.currency}, rule={rule.currency}, wallet={wallet.currency}."
-            )
+            reasons.append(f"Currency mismatch: listing={listing.currency}, rule={rule.currency}.")
         else:
-            # 3. Cross-market reference check
             cmp = self._comparison.compare_listing(
                 db,
                 listing_id=listing.id,
@@ -588,7 +546,7 @@ class RuleEngineService:
             if cmp is None or cmp.status != "COMPARABLE" or cmp.reference_listing is None or cmp.reference_price is None:
                 if cmp is not None and cmp.status == "CURRENCY_MISMATCH":
                     decision = "REJECTED_CURRENCY"
-                    reasons.append("Cross-market reference exists only in a different currency; FX conversion is disabled.")
+                    reasons.append("Cross-market reference exists only in a different currency without verified conversion.")
                 else:
                     decision = "INSUFFICIENT_DATA"
                     reasons.append(
@@ -596,10 +554,9 @@ class RuleEngineService:
                     )
             elif known_fees is None:
                 decision = "INSUFFICIENT_DATA"
-                reasons.append("Known fees are unavailable; profitability is incomplete and cannot be estimated.")
+                reasons.append("Known fees are unavailable; profitability is incomplete.")
             else:
                 ref_listing_id = cmp.reference_listing.id
-                fx_snapshot_id = cmp.fx_snapshot_id
                 ref_price = cmp.reference_price
                 price_diff = ref_price - listing.price
                 discount_pct = quantize_percent((price_diff / ref_price) * Decimal("100"))
@@ -613,8 +570,6 @@ class RuleEngineService:
                 expected_roi_pct = quantize_percent((expected_net_profit / total_cost) * Decimal("100"))
                 min_roi_required = rule.min_roi_pct or Decimal("0.00")
 
-                # 4. Evaluate Rule thresholds (& legacy isolated wallet budget only if non-anchor)
-                anchor_mode = is_v1_anchor_wallet(wallet)
                 if listing.price > rule.max_buy_price:
                     decision = "REJECTED_PRICE_LIMIT"
                     reasons.append(
@@ -635,39 +590,35 @@ class RuleEngineService:
                     reasons.append(
                         f"Expected ROI {expected_roi_pct}% is below min_roi_pct {min_roi_required}%."
                     )
-                elif not anchor_mode and (wallet.role != "BUY_WALLET" or not wallet.is_active):
-                    decision = "REJECTED_BUDGET"
-                    reasons.append(
-                        f"Assigned wallet '{wallet.code}' is not an active BUY_WALLET; fallback to other wallets is forbidden."
-                    )
-                elif not anchor_mode and wallet.remaining_budget < total_cost:
-                    decision = "REJECTED_BUDGET"
-                    reasons.append(
-                        f"Insufficient remaining budget in wallet '{wallet.code}': remaining={wallet.remaining_budget}, required={total_cost}."
-                    )
                 else:
-                    decision = "APPROVED_FOR_DRY_RUN"
-                    if anchor_mode:
-                        reasons.append(
-                            f"Opportunity approved (V1 evaluation): price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}."
-                        )
+                    alloc = AccountAllocationService.allocate_account(
+                        db,
+                        rule=rule,
+                        required_currency=listing.currency,
+                        required_total_cost=total_cost,
+                        listing_id=listing.id,
+                        lock_rows=False,
+                    )
+                    if alloc.account is None:
+                        decision = alloc.rejection_decision  # type: ignore[assignment]
+                        reasons.extend(alloc.reasons)
                     else:
+                        selected_account = alloc.account
+                        decision = "APPROVED_FOR_DRY_RUN"
                         reasons.append(
-                            f"Dry-run approved: price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}, wallet={wallet.code}."
+                            f"Approved for execution: price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}."
                         )
-                    approved_total_cost = total_cost
+                        reasons.extend(alloc.reasons)
 
         if not persist:
-            anchor = is_v1_anchor_wallet(wallet)
             return DryRunOpportunityView(
                 id=None,
                 rule_id=rule.id,
                 rule_name=rule.name,
                 listing_id=listing.id,
                 reference_listing_id=ref_listing_id,
-                wallet_id=wallet.id,
-                wallet_code="V1_ACCOUNT_ALLOCATION" if anchor else wallet.code,
-                wallet_remaining_budget=Decimal("0") if anchor else wallet.remaining_budget,
+                selected_account_id=selected_account.id if selected_account is not None else None,
+                selected_account_code=selected_account.account_code if selected_account is not None else None,
                 decision=decision,
                 currency=listing.currency,
                 candidate_price=listing.price,
@@ -683,19 +634,14 @@ class RuleEngineService:
             )
 
         if decision == "APPROVED_FOR_DRY_RUN":
-            prior_spent = wallet.spent_dry_run
-            anchor = is_v1_anchor_wallet(wallet)
-            link_stage = False
             try:
                 with db.begin_nested():
-                    if not anchor:
-                        wallet.spent_dry_run = prior_spent + approved_total_cost
                     record = DryRunOpportunity(
                         owner_user_id=rule.owner_user_id,
                         rule_id=rule.id,
                         listing_id=listing.id,
                         reference_listing_id=ref_listing_id,
-                        wallet_id=wallet.id,
+                        selected_account_id=selected_account.id if selected_account is not None else None,
                         decision=decision,
                         currency=listing.currency,
                         candidate_price=listing.price,
@@ -711,30 +657,16 @@ class RuleEngineService:
                     )
                     db.add(record)
                     db.flush()
-                    if fx_snapshot_id is not None:
-                        link_stage = True
-                        db.add(
-                            FxTransactionLink(
-                                snapshot_id=fx_snapshot_id,
-                                transaction_type="DRY_RUN",
-                                transaction_id=record.id,
-                                purpose="COMPARISON",
-                                linked_at=now_utc,
-                            )
-                        )
-                        db.flush()
             except IntegrityError:
-                db.refresh(wallet)
-                if link_stage:
-                    raise
+                selected_account = None
                 decision = "REJECTED_DUPLICATE"
-                reasons = ["Opportunity already approved in dry-run for this rule and listing (DB unique constraint)."]
+                reasons = ["Opportunity already approved for this rule and listing (DB unique constraint)."]
                 record = DryRunOpportunity(
                     owner_user_id=rule.owner_user_id,
                     rule_id=rule.id,
                     listing_id=listing.id,
                     reference_listing_id=ref_listing_id,
-                    wallet_id=wallet.id,
+                    selected_account_id=None,
                     decision=decision,
                     currency=listing.currency,
                     candidate_price=listing.price,
@@ -756,7 +688,7 @@ class RuleEngineService:
                 rule_id=rule.id,
                 listing_id=listing.id,
                 reference_listing_id=ref_listing_id,
-                wallet_id=wallet.id,
+                selected_account_id=None,
                 decision=decision,
                 currency=listing.currency,
                 candidate_price=listing.price,
@@ -776,8 +708,7 @@ class RuleEngineService:
         if commit:
             db.commit()
             db.refresh(record)
-            db.refresh(wallet)
-        return _to_opportunity_view(record, rule.name, wallet)
+        return _to_opportunity_view(record, rule.name, selected_account)
 
     def list_opportunities(
         self,
@@ -812,7 +743,7 @@ class RuleEngineService:
             select(DryRunOpportunity)
             .options(
                 joinedload(DryRunOpportunity.rule),
-                joinedload(DryRunOpportunity.wallet),
+                joinedload(DryRunOpportunity.selected_account),
             )
             .where(and_(*conditions))
             .order_by(DryRunOpportunity.evaluated_at.desc(), DryRunOpportunity.id.desc())
@@ -822,7 +753,7 @@ class RuleEngineService:
         start = (page - 1) * page_size
         page_rows = rows[start : start + page_size]
         return [
-            _to_opportunity_view(r, r.rule.name, r.wallet) for r in page_rows
+            _to_opportunity_view(r, r.rule.name, r.selected_account) for r in page_rows
         ], total
 
     @staticmethod
@@ -835,5 +766,7 @@ class RuleEngineService:
         if rule.backdrop and identity.backdrop != rule.backdrop:
             return False
         if rule.symbol and identity.symbol != rule.symbol:
+            return False
+        if rule.gift_number is not None and listing.gift_number != rule.gift_number:
             return False
         return True

@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for Buy Rules and Dry-run Opportunity Evaluations."""
+"""SQLAlchemy ORM models for Buy Rules, Rule Account Eligibility, and Opportunity Evaluations."""
 
 from datetime import datetime, timezone
 from decimal import Decimal
@@ -10,16 +10,18 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     Numeric,
     SmallInteger,
     String,
     Text,
+    UniqueConstraint,
     text,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.core.database import Base
-from app.modules.wallets.models import SimulatedWallet
+from app.modules.accounts.models import TelegramAccount
 
 
 def utcnow() -> datetime:
@@ -28,7 +30,7 @@ def utcnow() -> datetime:
 
 
 class BuyRule(Base):
-    """Configurable buy-opportunity evaluation rule bound to a single buy wallet."""
+    """Configurable gift sniping rule bound to eligible Telegram accounts (no virtual wallets)."""
 
     __tablename__ = "buy_rules"
     __table_args__ = (
@@ -49,15 +51,11 @@ class BuyRule(Base):
         index=True,
     )
     name: Mapped[str] = mapped_column(String(128), nullable=False)
-    wallet_id: Mapped[int] = mapped_column(
-        ForeignKey("simulated_wallets.id", ondelete="RESTRICT"),
-        nullable=False,
-        index=True,
-    )
     collection: Mapped[str | None] = mapped_column(String(128), nullable=True)
     model: Mapped[str | None] = mapped_column(String(128), nullable=True)
     backdrop: Mapped[str | None] = mapped_column(String(128), nullable=True)
     symbol: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    gift_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
     currency: Mapped[str] = mapped_column(String(16), nullable=False, default="TON")
     max_buy_price: Mapped[Decimal] = mapped_column(Numeric(18, 9), nullable=False)
     min_discount_pct: Mapped[Decimal] = mapped_column(
@@ -85,11 +83,46 @@ class BuyRule(Base):
         DateTime(timezone=True), nullable=False, default=utcnow, onupdate=utcnow
     )
 
-    wallet: Mapped[SimulatedWallet] = relationship()
+    account_links: Mapped[list["BuyRuleAccount"]] = relationship(
+        back_populates="rule",
+        cascade="all, delete-orphan",
+        order_by="BuyRuleAccount.priority.asc(), BuyRuleAccount.id.asc()",
+    )
+
+
+class BuyRuleAccount(Base):
+    """Explicit eligibility mapping between a BuyRule and allowed TelegramAccounts."""
+
+    __tablename__ = "buy_rule_accounts"
+    __table_args__ = (
+        UniqueConstraint("rule_id", "account_id", name="uq_buy_rule_accounts_rule_account"),
+    )
+
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=True)
+    rule_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("buy_rules.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    account_id: Mapped[int] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    priority: Mapped[int] = mapped_column(SmallInteger, nullable=False, default=0)
+    is_allowed: Mapped[bool] = mapped_column(Boolean, nullable=False, default=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), nullable=False, default=utcnow
+    )
+
+    rule: Mapped[BuyRule] = relationship(back_populates="account_links")
+    account: Mapped[TelegramAccount] = relationship()
 
 
 class DryRunOpportunity(Base):
-    """Persisted dry-run opportunity evaluation record (never executes real purchases)."""
+    """Persisted opportunity evaluation record with Automatic Account Allocation decision."""
 
     __tablename__ = "dry_run_opportunities"
     __table_args__ = (
@@ -100,7 +133,10 @@ class DryRunOpportunity(Base):
             "'REJECTED_DISCOUNT', "
             "'REJECTED_PROFIT', "
             "'REJECTED_ROI', "
-            "'REJECTED_BUDGET', "
+            "'REJECTED_NO_ELIGIBLE_ACCOUNT', "
+            "'REJECTED_INSUFFICIENT_BALANCE', "
+            "'REJECTED_ACCOUNT_CONFLICT', "
+            "'REJECTED_ACCOUNT_DISCONNECTED', "
             "'REJECTED_CURRENCY', "
             "'REJECTED_STALE_DATA', "
             "'REJECTED_DUPLICATE', "
@@ -143,9 +179,10 @@ class DryRunOpportunity(Base):
         ForeignKey("market_listings.id", ondelete="RESTRICT"),
         nullable=True,
     )
-    wallet_id: Mapped[int] = mapped_column(
-        ForeignKey("simulated_wallets.id", ondelete="RESTRICT"),
-        nullable=False,
+    selected_account_id: Mapped[int | None] = mapped_column(
+        BigInteger,
+        ForeignKey("telegram_accounts.id", ondelete="SET NULL"),
+        nullable=True,
         index=True,
     )
     decision: Mapped[str] = mapped_column(String(64), nullable=False, index=True)
@@ -164,7 +201,7 @@ class DryRunOpportunity(Base):
     )
 
     rule: Mapped[BuyRule] = relationship()
-    wallet: Mapped[SimulatedWallet] = relationship()
+    selected_account: Mapped[TelegramAccount | None] = relationship()
 
 
 class SystemControlState(Base):

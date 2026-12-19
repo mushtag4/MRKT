@@ -21,7 +21,6 @@ from app.modules.marketplaces.contracts import (
     MarketplaceExecutionAdapter,
     PriceObservationDTO,
 )
-from app.modules.wallets.adapters.ton_connect import TonConnectWalletAdapter
 
 
 def test_mrkt_adapter_blocks_unapproved_live_calls() -> None:
@@ -145,26 +144,6 @@ def test_telegram_native_adapter_parses_mock_resale_payload() -> None:
     assert item.price == Decimal("1500")
     assert item.currency == "STARS"
     assert item.gift.gift_number == 777
-
-
-def test_ton_connect_wallet_adapter_reads_mock_balance_and_builds_unsigned_request() -> None:
-    """TonConnectWalletAdapter reads public balance and builds unsigned sign request."""
-    transport = httpx.MockTransport(
-        lambda request: httpx.Response(200, json={"ok": True, "result": "12500000000"})
-    )
-    with httpx.Client(transport=transport) as client:
-        wallet = TonConnectWalletAdapter(http_client=client)
-        balance = wallet.get_public_balance_ton("EQ_MOCK_ADDRESS")
-        sign_req = wallet.build_sign_request(
-            destination_address="EQ_MOCK_DEST",
-            amount_ton=Decimal("5.5"),
-            valid_until=1800000000,
-        )
-
-    assert balance == Decimal("12.5")
-    assert sign_req.amount_ton == Decimal("5.5")
-    assert sign_req.destination_address == "EQ_MOCK_DEST"
-
 
 
 def test_contracts_reject_negative_zero_and_float_prices() -> None:

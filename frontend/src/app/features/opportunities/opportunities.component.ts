@@ -6,6 +6,7 @@ import {
   BuyRuleItem,
   DryRunOpportunityItem,
   ListingView,
+  TelegramAccountItem,
 } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
 import { AuthService } from '../../core/services/auth.service';
@@ -20,21 +21,14 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">قواعد الاقتناص وتقييم الفرص (Buy Rules &amp; Opportunities)</h1>
+        <h1 class="page-title">قواعد الاقتناص وتقييم الفرص (Buy Rules &amp; Allocation)</h1>
         <p class="page-subtitle">
-          إعداد شروط استهداف الهدايا والربح المستهدف والحد الأقصى للشراء ومراجعة نتائج التقييم — MRKT السوق الأساسي المستهدف وTelegram مصدر مراقبة العروض
+          إعداد شروط الهدية، وربط الحسابات المؤهلة للتوزيع التلقائي، ومراجعة قرار التقييم دون محافظ افتراضية
         </p>
       </div>
       <button type="button" class="btn btn-primary" (click)="load()" [disabled]="loading()">
         تحديث البيانات
       </button>
-    </div>
-
-    <div class="notice notice-info">
-      <strong>نطاق النسخة V1:</strong>
-      <span>
-        أُزيلت المحافظ الداخلية وTreasury Keeper وإدارة الصرف اليدوي من المسار التشغيلي. الشراء الفعلي يتطلب مسار تنفيذ مصرحاً به وحسابات Telegram مرتبطة (المرحلة القادمة).
-      </span>
     </div>
 
     @if (loading()) {
@@ -78,6 +72,10 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                 <input class="input" [(ngModel)]="newRuleSymbol" name="newRuleSymbol" placeholder="Coconut" />
               </div>
               <div class="field">
+                <label>Gift Number (اختياري)</label>
+                <input class="input mono" type="number" min="1" [(ngModel)]="newRuleGiftNumber" name="newRuleGiftNumber" placeholder="1885" />
+              </div>
+              <div class="field">
                 <label>العملة</label>
                 <select class="select" [(ngModel)]="newRuleCurrency" name="newRuleCurrency">
                   <option value="TON">TON</option>
@@ -104,6 +102,23 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
               <div class="field">
                 <label>رسوم المعاملة المعروفة</label>
                 <input class="input mono" [(ngModel)]="newRuleTxCost" name="newRuleTxCost" required />
+              </div>
+              <div class="field" style="grid-column: 1 / -1;">
+                <label>حسابات Telegram المسموح لها بالتنفيذ (اختياري للتوزيع التلقائي)</label>
+                <div style="display: flex; flex-wrap: wrap; gap: 0.65rem; margin-top: 0.25rem;">
+                  @for (acc of accounts(); track acc.id) {
+                    <label style="display: inline-flex; align-items: center; gap: 0.35rem; cursor: pointer;">
+                      <input
+                        type="checkbox"
+                        [checked]="selectedAccountIds().includes(acc.id)"
+                        (change)="toggleAccountSelection(acc.id)"
+                      />
+                      <span class="mono">{{ acc.account_code }}</span>
+                    </label>
+                  } @empty {
+                    <span style="color: var(--text-muted); font-size: 0.85rem;">لا توجد حسابات Telegram مسجلة بعد.</span>
+                  }
+                </div>
               </div>
               <button type="submit" class="btn btn-primary" [disabled]="!newRuleName.trim()">حفظ القاعدة</button>
             </form>
@@ -162,7 +177,8 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                 <tr>
                   <th>#</th>
                   <th>القاعدة</th>
-                  <th>الهدف (Collection / Model / Backdrop / Symbol)</th>
+                  <th>الهدف (Collection / Model / Backdrop / Symbol / #)</th>
+                  <th>الحسابات المؤهلة</th>
                   <th>أقصى سعر شراء</th>
                   <th>الربح / ROI %</th>
                   <th>الحالة</th>
@@ -174,7 +190,10 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                     <td class="mono">{{ r.id }}</td>
                     <td style="font-weight: 600;">{{ r.name }}</td>
                     <td class="mono" style="font-size: 0.8rem;">
-                      {{ r.collection || '*' }} / {{ r.model || '*' }} / {{ r.backdrop || '*' }} / {{ r.symbol || '*' }}
+                      {{ r.collection || '*' }} / {{ r.model || '*' }} / {{ r.backdrop || '*' }} / {{ r.symbol || '*' }} / {{ r.gift_number ?? '*' }}
+                    </td>
+                    <td class="mono" style="font-size: 0.8rem;">
+                      {{ r.allowed_account_codes.length ? r.allowed_account_codes.join(', ') : 'غير محدد' }}
                     </td>
                     <td class="mono">{{ r.max_buy_price }} {{ r.currency }}</td>
                     <td class="mono">{{ r.min_expected_profit }} {{ r.currency }} / {{ r.min_roi_pct }}%</td>
@@ -190,7 +209,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
       <!-- Evaluated Opportunities Table -->
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">سجل الفرص المقيّمة وأسباب القرار</h2>
+          <h2 class="card-title">سجل الفرص المقيّمة والتوزيع التلقائي للحساب</h2>
           <span class="mono" style="color: var(--text-secondary);">الإجمالي: {{ opportunities().length }}</span>
         </div>
 
@@ -206,7 +225,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>القاعدة</th>
+                  <th>القاعدة / الحساب المختار</th>
                   <th>سعر الإدراج</th>
                   <th>السعر المرجعي</th>
                   <th>الخصم %</th>
@@ -220,7 +239,12 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                 @for (op of opportunities(); track op.id) {
                   <tr>
                     <td class="mono">{{ op.id }}</td>
-                    <td style="font-weight: 600;">{{ op.rule_name }}</td>
+                    <td>
+                      <div style="font-weight: 600;">{{ op.rule_name }}</div>
+                      <div class="mono" style="font-size: 0.78rem; color: var(--text-secondary);">
+                        {{ op.selected_account_code || 'دون تخصيص حساب' }}
+                      </div>
+                    </td>
                     <td class="mono">{{ op.candidate_price }} {{ op.currency }}</td>
                     <td class="mono">{{ op.reference_price ?? '—' }}</td>
                     <td class="mono">{{ op.discount_pct !== null ? op.discount_pct + '%' : '—' }}</td>
@@ -259,15 +283,18 @@ export class OpportunitiesComponent implements OnInit {
   readonly actionError = signal<string | null>(null);
   readonly evaluating = signal(false);
 
+  readonly accounts = signal<TelegramAccountItem[]>([]);
   readonly rules = signal<BuyRuleItem[]>([]);
   readonly listings = signal<ListingView[]>([]);
   readonly opportunities = signal<DryRunOpportunityItem[]>([]);
+  readonly selectedAccountIds = signal<number[]>([]);
 
   newRuleName = '';
   newRuleCollection = 'Plush Pepe';
   newRuleModel = '';
   newRuleBackdrop = '';
   newRuleSymbol = '';
+  newRuleGiftNumber: number | null = null;
   newRuleCurrency = 'TON';
   newRuleMaxPrice = '90.00';
   newRuleMinDiscount = '10.00';
@@ -282,17 +309,26 @@ export class OpportunitiesComponent implements OnInit {
     this.load();
   }
 
+  toggleAccountSelection(id: number): void {
+    const cur = this.selectedAccountIds();
+    this.selectedAccountIds.set(
+      cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id],
+    );
+  }
+
   load(): void {
     this.loading.set(true);
     this.error.set(null);
     const includeMock = this.prefs().includeMock;
 
     forkJoin({
+      accounts: this.api.getTelegramAccounts(),
       rules: this.api.getBuyRules(),
       listings: this.api.getListings({ page: 1, page_size: 50, include_mock: includeMock }),
       opportunities: this.api.getOpportunities({ include_mock: includeMock, page: 1, page_size: 50 }),
     }).subscribe({
       next: (res) => {
+        this.accounts.set(res.accounts);
         this.rules.set(res.rules);
         this.listings.set(res.listings.items);
         this.opportunities.set(res.opportunities.items);
@@ -324,6 +360,8 @@ export class OpportunitiesComponent implements OnInit {
         model: this.newRuleModel.trim() || null,
         backdrop: this.newRuleBackdrop.trim() || null,
         symbol: this.newRuleSymbol.trim() || null,
+        gift_number: this.newRuleGiftNumber ?? null,
+        allowed_account_ids: this.selectedAccountIds(),
         require_known_fees: true,
         allow_mock: this.prefs().includeMock,
       })

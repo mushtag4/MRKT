@@ -19,7 +19,12 @@ from sqlalchemy.orm import Session
 from app.core.config import Settings
 from app.core.database import SessionLocal, engine, get_db
 from app.main import app
+from app.modules.accounts.models import TelegramAccount
+from app.modules.accounts.service import TelegramAccountService
 from app.modules.auth.security import create_access_token
+from app.modules.execution.models import PurchaseRecord
+from app.modules.execution.service import ExecutionReceipt, PurchaseExecutionService
+from app.modules.ledger.models import GiftOwnership
 from app.modules.listings.models import MarketListing
 from app.modules.listings.repository import upsert_listing_with_observation
 from app.modules.marketplaces.contracts import GiftIdentity, ListingStatus, MarketListingDTO
@@ -30,7 +35,6 @@ from app.modules.rules.engine import RuleEngineService
 from app.modules.rules.models import BuyRule, DryRunOpportunity
 from app.modules.users.bootstrap import ensure_default_roles
 from app.modules.users.models import User, UserRole
-from app.modules.wallets.models import SimulatedWallet
 
 
 @pytest.fixture
@@ -152,6 +156,7 @@ def _setup_pair(
 
 def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     svc = RuleEngineService()
+    acc_svc = TelegramAccountService()
     now = datetime.now(timezone.utc)
     ttl = {"s1": 600, "s2": 600}
 
@@ -163,17 +168,27 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     db_session.add(test_owner)
     db_session.flush()
 
-    # Treasury + two isolated buy wallets
-    treasury = svc.create_wallet(
-        db_session, code="treasury", name="Main Treasury", role="TREASURY", currency="TON", max_budget=Decimal("1000"), commit=False
+    # Two isolated Telegram accounts with independent balances
+    acc_ok = acc_svc.create_account(
+        db_session,
+        account_code="acc_1",
+        display_name="Telegram Account 1",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("100"),
+        last_balance_currency="TON",
+        owner_user_id=test_owner.id,
+        commit=False,
     )
-    wallet_ok = svc.create_wallet(
-        db_session, code="bw_1", name="Buy Wallet 1", role="BUY_WALLET", currency="TON", max_budget=Decimal("100"), commit=False
+    acc_low = acc_svc.create_account(
+        db_session,
+        account_code="acc_low",
+        display_name="Low Balance Account",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("50"),
+        last_balance_currency="TON",
+        owner_user_id=test_owner.id,
+        commit=False,
     )
-    wallet_low = svc.create_wallet(
-        db_session, code="bw_low", name="Low Budget Wallet", role="BUY_WALLET", currency="TON", max_budget=Decimal("50"), commit=False
-    )
-    assert treasury.role == "TREASURY"
 
     cand, _ = _setup_pair(db_session, cand_price=Decimal("80.00"), ref_price=Decimal("100.00"), fees=Decimal("2.00"), now=now)
 
@@ -181,21 +196,22 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     rule_ok = svc.create_rule(
         db_session,
         name="Pepe TON Rule",
-        wallet_id=wallet_ok.id,
+        allowed_account_ids=[acc_ok.id],
         currency="TON",
         max_buy_price=Decimal("85.00"),
         min_discount_pct=Decimal("15.00"),
         min_expected_profit=Decimal("10.00"),
+        owner_user_id=test_owner.id,
         commit=False,
     )
     res_ok = svc.evaluate_opportunity(db_session, rule_id=rule_ok.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
     assert res_ok.decision == "APPROVED_FOR_DRY_RUN"
+    assert res_ok.selected_account_id == acc_ok.id
     assert res_ok.price_diff == Decimal("20.00")
     assert res_ok.discount_pct == Decimal("20.00")
     assert res_ok.known_fees == Decimal("2.00")
     assert res_ok.expected_net_profit == Decimal("18.00")
     assert res_ok.expected_roi_pct == Decimal("21.95")
-    assert wallet_ok.remaining_budget == Decimal("18.00")  # 100 - 82
 
     # 2) Duplicate prevention on same (rule_id, listing_id)
     res_dup = svc.evaluate_opportunity(db_session, rule_id=rule_ok.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
@@ -203,32 +219,31 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
 
     # 3) Price above max_buy_price -> REJECTED_PRICE_LIMIT
     rule_price = svc.create_rule(
-        db_session, name="Low Max Price", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("70.00"), commit=False
+        db_session, name="Low Max Price", allowed_account_ids=[acc_ok.id], currency="TON", max_buy_price=Decimal("70.00"), owner_user_id=test_owner.id, commit=False
     )
     assert svc.evaluate_opportunity(db_session, rule_id=rule_price.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_PRICE_LIMIT"
 
     # 4) Discount below min_discount_pct -> REJECTED_DISCOUNT
     rule_disc = svc.create_rule(
-        db_session, name="High Discount", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("90.00"), min_discount_pct=Decimal("30.00"), commit=False
+        db_session, name="High Discount", allowed_account_ids=[acc_ok.id], currency="TON", max_buy_price=Decimal("90.00"), min_discount_pct=Decimal("30.00"), owner_user_id=test_owner.id, commit=False
     )
     assert svc.evaluate_opportunity(db_session, rule_id=rule_disc.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_DISCOUNT"
 
     # 5) Profit below min_expected_profit -> REJECTED_PROFIT
     rule_prof = svc.create_rule(
-        db_session, name="High Profit", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("90.00"), min_expected_profit=Decimal("25.00"), commit=False
+        db_session, name="High Profit", allowed_account_ids=[acc_ok.id], currency="TON", max_buy_price=Decimal("90.00"), min_expected_profit=Decimal("25.00"), owner_user_id=test_owner.id, commit=False
     )
     assert svc.evaluate_opportunity(db_session, rule_id=rule_prof.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_PROFIT"
 
-    # 6) Insufficient wallet budget (never falls back to treasury or other wallet) -> REJECTED_BUDGET
+    # 6) Insufficient account balance (never pools or falls back to other accounts) -> REJECTED_INSUFFICIENT_BALANCE
     rule_budget = svc.create_rule(
-        db_session, name="Low Wallet Rule", wallet_id=wallet_low.id, currency="TON", max_buy_price=Decimal("90.00"), commit=False
+        db_session, name="Low Account Rule", allowed_account_ids=[acc_low.id], currency="TON", max_buy_price=Decimal("90.00"), owner_user_id=test_owner.id, commit=False
     )
-    assert svc.evaluate_opportunity(db_session, rule_id=rule_budget.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_BUDGET"
-    assert treasury.spent_dry_run == Decimal("0")
+    assert svc.evaluate_opportunity(db_session, rule_id=rule_budget.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_INSUFFICIENT_BALANCE"
 
     # 7) Currency mismatch -> REJECTED_CURRENCY
     rule_stars = svc.create_rule(
-        db_session, name="Stars Rule", wallet_id=wallet_ok.id, currency="STARS", max_buy_price=Decimal("90.00"), commit=False
+        db_session, name="Stars Rule", allowed_account_ids=[acc_ok.id], currency="STARS", max_buy_price=Decimal("90.00"), owner_user_id=test_owner.id, commit=False
     )
     assert svc.evaluate_opportunity(db_session, rule_id=rule_stars.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_CURRENCY"
 
@@ -236,7 +251,7 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     cand.observed_at = now - timedelta(seconds=1200)
     db_session.flush()
     rule_fresh = svc.create_rule(
-        db_session, name="Fresh Check", wallet_id=wallet_ok.id, currency="TON", max_buy_price=Decimal("90.00"), commit=False
+        db_session, name="Fresh Check", allowed_account_ids=[acc_ok.id], currency="TON", max_buy_price=Decimal("90.00"), owner_user_id=test_owner.id, commit=False
     )
     assert svc.evaluate_opportunity(db_session, rule_id=rule_fresh.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_STALE_DATA"
     cand.observed_at = now
@@ -247,10 +262,11 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     rule_no_fee_bypass = svc.create_rule(
         db_session,
         name="No Fee Bypass",
-        wallet_id=wallet_ok.id,
+        allowed_account_ids=[acc_ok.id],
         currency="TON",
         max_buy_price=Decimal("90.00"),
         require_known_fees=False,
+        owner_user_id=test_owner.id,
         commit=False,
     )
     res_no_fees = svc.evaluate_opportunity(db_session, rule_id=rule_no_fee_bypass.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
@@ -320,12 +336,13 @@ def test_phase_06_api_and_phase_05_dry_run_cycle(
 
 
 def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
-    """Real PostgreSQL concurrency tests using two simultaneous threads/transactions."""
+    """Real PostgreSQL concurrency tests using two simultaneous threads/transactions on TelegramAccount."""
     svc = RuleEngineService()
+    acc_svc = TelegramAccountService()
+    exec_svc = PurchaseExecutionService()
     now = datetime.now(timezone.utc)
-    ttl = {"conc_s1": 600, "conc_s2": 600}
 
-    created_ids: dict[str, list[int]] = {"sources": [], "runs": [], "listings": [], "rules": [], "wallets": [], "users": []}
+    created_ids: dict[str, list[int]] = {"sources": [], "runs": [], "listings": [], "rules": [], "accounts": [], "users": []}
     try:
         with SessionLocal() as setup_db:
             conc_owner = User(
@@ -336,13 +353,13 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
             setup_db.add(conc_owner)
             setup_db.flush()
             created_ids["users"].append(conc_owner.id)
-            wallet = svc.create_wallet(
+            account = acc_svc.create_account(
                 setup_db,
-                code="conc_wallet_100",
-                name="Concurrent Wallet 100",
-                role="BUY_WALLET",
-                currency="TON",
-                max_budget=Decimal("100.00"),
+                account_code="conc_acc_100",
+                display_name="Concurrent Account 100",
+                connection_state="CONNECTED",
+                last_balance_amount=Decimal("100.00"),
+                last_balance_currency="TON",
                 owner_user_id=conc_owner.id,
                 commit=False,
             )
@@ -406,54 +423,66 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
             rule = svc.create_rule(
                 setup_db,
                 name="Conc Rule",
-                wallet_id=wallet.id,
+                allowed_account_ids=[account.id],
                 currency="TON",
                 max_buy_price=Decimal("80.00"),
                 min_discount_pct=Decimal("10.00"),
                 min_expected_profit=Decimal("5.00"),
+                owner_user_id=conc_owner.id,
                 commit=False,
             )
             setup_db.commit()
-            created_ids["wallets"].append(wallet.id)
+            created_ids["accounts"].append(account.id)
             created_ids["rules"].append(rule.id)
             created_ids["sources"].extend([s1.id, s2.id])
             created_ids["runs"].extend([r1.id, r2.id])
             created_ids["listings"].extend([l1.id, l2.id])
-            wallet_id, rule_id, l1_id, l2_id = wallet.id, rule.id, l1.id, l2.id
+            account_id, rule_id, l1_id, l2_id = account.id, rule.id, l1.id, l2.id
 
-        # Case 1: Two concurrent threads spending 70 TON each on a 100 TON wallet
+        class _ConcExecutor:
+            def execute_purchase(self, *, account, listing, max_total_cost) -> ExecutionReceipt:
+                return ExecutionReceipt(confirmed=True, actual_price=listing.price, fees_paid=listing.fees or Decimal("0"))
+
+        # Case 1: Two concurrent threads buying 70 TON each on a 100 TON account
         barrier1 = threading.Barrier(2)
-        decisions1: list[str] = []
+        outcomes1: list[str] = []
         lock1 = threading.Lock()
 
-        def _worker_budget(lid: int) -> None:
+        def _worker_balance(lid: int) -> None:
             barrier1.wait()
             with SessionLocal() as tdb:
-                res = svc.evaluate_opportunity(
-                    tdb, rule_id=rule_id, listing_id=lid, ttl_map=ttl, now=now, commit=True
-                )
+                r_obj = tdb.get(BuyRule, rule_id)
+                l_obj = tdb.get(MarketListing, lid)
+                assert r_obj is not None and l_obj is not None
+                try:
+                    rec = exec_svc.execute_for_listing(
+                        tdb, rule=r_obj, listing=l_obj, executor=_ConcExecutor(), commit=True
+                    )
+                    res_tag = rec.status
+                except ValueError as exc:
+                    tdb.rollback()
+                    res_tag = "REJECTED_INSUFFICIENT_BALANCE" if "REJECTED_INSUFFICIENT_BALANCE" in str(exc) else str(exc)
                 with lock1:
-                    decisions1.append(res.decision)
+                    outcomes1.append(res_tag)
 
-        t1 = threading.Thread(target=_worker_budget, args=(l1_id,))
-        t2 = threading.Thread(target=_worker_budget, args=(l2_id,))
+        t1 = threading.Thread(target=_worker_balance, args=(l1_id,))
+        t2 = threading.Thread(target=_worker_balance, args=(l2_id,))
         t1.start()
         t2.start()
         t1.join()
         t2.join()
 
-        assert sorted(decisions1) == ["APPROVED_FOR_DRY_RUN", "REJECTED_BUDGET"]
+        assert sorted(outcomes1) == ["CONFIRMED", "REJECTED_INSUFFICIENT_BALANCE"]
         with SessionLocal() as check_db:
-            w_check = check_db.get(SimulatedWallet, wallet_id)
-            assert w_check is not None
-            assert w_check.spent_dry_run == Decimal("70.000000000")
-            assert w_check.spent_dry_run <= w_check.max_budget
+            acc_check = check_db.get(TelegramAccount, account_id)
+            assert acc_check is not None
+            assert acc_check.last_balance_amount == Decimal("30.000000000")
 
-        # Case 2: Two concurrent threads evaluating the exact same (rule_id, l3_id) after topping up budget
+        # Case 2: Two concurrent threads evaluating the exact same (rule_id, l3_id) after topping up account
         with SessionLocal() as topup_db:
-            w_top = topup_db.get(SimulatedWallet, wallet_id)
-            assert w_top is not None
-            w_top.max_budget = Decimal("300.00")
+            acc_top = topup_db.get(TelegramAccount, account_id)
+            assert acc_top is not None
+            acc_top.last_balance_amount = Decimal("300.00")
             s1_obj = topup_db.get(MarketDataSource, created_ids["sources"][0])
             assert s1_obj is not None
             l3, _ = upsert_listing_with_observation(
@@ -474,10 +503,12 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
             )
             topup_db.commit()
             l3_id = l3.id
+            created_ids["listings"].append(l3_id)
 
         barrier2 = threading.Barrier(2)
         decisions2: list[str] = []
         lock2 = threading.Lock()
+        ttl = {"conc_s1": 600, "conc_s2": 600}
 
         def _worker_dup() -> None:
             barrier2.wait()
@@ -511,11 +542,14 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
             assert approved_count == 1
     finally:
         with SessionLocal() as clean_db:
+            if created_ids["accounts"]:
+                clean_db.execute(delete(GiftOwnership).where(GiftOwnership.account_id.in_(created_ids["accounts"])))
+                clean_db.execute(delete(PurchaseRecord).where(PurchaseRecord.account_id.in_(created_ids["accounts"])))
             if created_ids["rules"]:
                 clean_db.execute(delete(DryRunOpportunity).where(DryRunOpportunity.rule_id.in_(created_ids["rules"])))
                 clean_db.execute(delete(BuyRule).where(BuyRule.id.in_(created_ids["rules"])))
-            if created_ids["wallets"]:
-                clean_db.execute(delete(SimulatedWallet).where(SimulatedWallet.id.in_(created_ids["wallets"])))
+            if created_ids["accounts"]:
+                clean_db.execute(delete(TelegramAccount).where(TelegramAccount.id.in_(created_ids["accounts"])))
             if created_ids["users"]:
                 clean_db.execute(delete(User).where(User.id.in_(created_ids["users"])))
             if created_ids["sources"]:
@@ -529,8 +563,9 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
 def test_rollback_on_opportunity_save_failure(
     db_session: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """If saving DryRunOpportunity fails after spent_dry_run update, transaction rolls back cleanly."""
+    """If saving DryRunOpportunity fails, transaction rolls back cleanly and account stays untouched."""
     svc = RuleEngineService()
+    acc_svc = TelegramAccountService()
     now = datetime.now(timezone.utc)
     ttl = {"s1": 600, "s2": 600}
 
@@ -541,12 +576,19 @@ def test_rollback_on_opportunity_save_failure(
     )
     db_session.add(rb_owner)
     db_session.flush()
-    wallet = svc.create_wallet(
-        db_session, code="rb_wallet", name="Rollback Wallet", role="BUY_WALLET", currency="TON", max_budget=Decimal("200"), owner_user_id=rb_owner.id, commit=False
+    account = acc_svc.create_account(
+        db_session,
+        account_code="rb_acc",
+        display_name="Rollback Account",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("200"),
+        last_balance_currency="TON",
+        owner_user_id=rb_owner.id,
+        commit=False,
     )
     cand, _ = _setup_pair(db_session, cand_price=Decimal("80.00"), ref_price=Decimal("100.00"), fees=Decimal("2.00"), now=now)
     rule = svc.create_rule(
-        db_session, name="Rollback Rule", wallet_id=wallet.id, currency="TON", max_buy_price=Decimal("90.00"), commit=False
+        db_session, name="Rollback Rule", allowed_account_ids=[account.id], currency="TON", max_buy_price=Decimal("90.00"), owner_user_id=rb_owner.id, commit=False
     )
     db_session.flush()
 
@@ -563,19 +605,18 @@ def test_rollback_on_opportunity_save_failure(
             svc.evaluate_opportunity(db_session, rule_id=rule.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
 
     monkeypatch.undo()
-    db_session.refresh(wallet)
-    assert wallet.spent_dry_run == Decimal("0")
+    db_session.refresh(account)
+    assert account.last_balance_amount == Decimal("200")
     assert db_session.scalar(select(DryRunOpportunity.id).where(DryRunOpportunity.rule_id == rule.id)) is None
 
-    # Wallet remains usable after rollback
+    # Account & rule remain usable after rollback
     ok_res = svc.evaluate_opportunity(db_session, rule_id=rule.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
     assert ok_res.decision == "APPROVED_FOR_DRY_RUN"
-    assert wallet.spent_dry_run == Decimal("82.00")
 
 
-def test_db_rejects_negative_or_over_budget_spent_dry_run(db_session: Session) -> None:
-    """PostgreSQL CheckConstraint rejects spent_dry_run < 0 and spent_dry_run > max_budget."""
-    svc = RuleEngineService()
+def test_db_rejects_negative_telegram_account_balance(db_session: Session) -> None:
+    """PostgreSQL CheckConstraint rejects negative last_balance_amount on telegram_accounts."""
+    acc_svc = TelegramAccountService()
     bounds_owner = User(
         email="bounds_owner@example.com",
         username="bounds_owner",
@@ -583,26 +624,19 @@ def test_db_rejects_negative_or_over_budget_spent_dry_run(db_session: Session) -
     )
     db_session.add(bounds_owner)
     db_session.flush()
-    wallet = svc.create_wallet(
+    account = acc_svc.create_account(
         db_session,
-        code="db_bounds_wallet",
-        name="DB Bounds Wallet",
-        role="BUY_WALLET",
-        currency="TON",
-        max_budget=Decimal("100.00"),
+        account_code="db_bounds_acc",
+        display_name="DB Bounds Account",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("100.00"),
+        last_balance_currency="TON",
         owner_user_id=bounds_owner.id,
         commit=False,
     )
     db_session.flush()
 
-    # 1) Negative spent_dry_run must raise IntegrityError
     with pytest.raises(IntegrityError):
         with db_session.begin_nested():
-            wallet.spent_dry_run = Decimal("-1.00")
-            db_session.flush()
-
-    # 2) spent_dry_run > max_budget must raise IntegrityError
-    with pytest.raises(IntegrityError):
-        with db_session.begin_nested():
-            wallet.spent_dry_run = Decimal("101.00")
+            account.last_balance_amount = Decimal("-1.00")
             db_session.flush()

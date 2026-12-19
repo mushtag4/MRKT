@@ -7,6 +7,7 @@ import {
   DryRunOpportunityItem,
   FloorPriceResponse,
   FloorsQueryParams,
+  GiftOwnershipItem,
   HealthStatus,
   ListingView,
   ListingsQueryParams,
@@ -16,7 +17,9 @@ import {
   PaginatedOpportunities,
   PriceHistoryQueryParams,
   PriceHistoryResponse,
+  PurchaseRecordItem,
   SourceStatusItem,
+  TelegramAccountItem,
 } from '../models/market.models';
 import {
   KillSwitchState,
@@ -156,6 +159,39 @@ export class MrktApiService {
       .pipe(catchError((err) => this.handleError(err)));
   }
 
+  getTelegramAccounts(): Observable<TelegramAccountItem[]> {
+    return this.http
+      .get<TelegramAccountItem[]>(`${this.baseUrl}/telegram-accounts`)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  createTelegramAccount(payload: {
+    account_code: string;
+    display_name: string;
+    account_label?: string | null;
+    connection_state?: string;
+    last_balance_amount?: string | null;
+    last_balance_currency?: string | null;
+  }): Observable<TelegramAccountItem> {
+    return this.http
+      .post<TelegramAccountItem>(`${this.baseUrl}/telegram-accounts`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  updateTelegramAccount(
+    accountId: number,
+    payload: {
+      connection_state?: string;
+      is_active?: boolean;
+      last_balance_amount?: string | null;
+      last_balance_currency?: string | null;
+    },
+  ): Observable<TelegramAccountItem> {
+    return this.http
+      .patch<TelegramAccountItem>(`${this.baseUrl}/telegram-accounts/${accountId}`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
   getBuyRules(): Observable<BuyRuleItem[]> {
     return this.http
       .get<BuyRuleItem[]>(`${this.baseUrl}/opportunities/rules`)
@@ -174,11 +210,43 @@ export class MrktApiService {
     model?: string | null;
     backdrop?: string | null;
     symbol?: string | null;
+    gift_number?: number | null;
+    allowed_account_ids: number[];
     require_known_fees: boolean;
     allow_mock: boolean;
   }): Observable<BuyRuleItem> {
     return this.http
       .post<BuyRuleItem>(`${this.baseUrl}/opportunities/rules`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  getPurchases(accountId?: number): Observable<PurchaseRecordItem[]> {
+    let params = new HttpParams();
+    if (accountId !== undefined) params = params.set('account_id', String(accountId));
+    return this.http
+      .get<PurchaseRecordItem[]>(`${this.baseUrl}/purchases`, { params })
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  getOwnerships(accountId?: number): Observable<GiftOwnershipItem[]> {
+    let params = new HttpParams();
+    if (accountId !== undefined) params = params.set('account_id', String(accountId));
+    return this.http
+      .get<GiftOwnershipItem[]>(`${this.baseUrl}/ownerships`, { params })
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  updateManualSale(
+    ownershipId: number,
+    payload: {
+      status: string;
+      manual_sale_price?: string | null;
+      manual_sale_currency?: string | null;
+      notes?: string | null;
+    },
+  ): Observable<GiftOwnershipItem> {
+    return this.http
+      .patch<GiftOwnershipItem>(`${this.baseUrl}/ownerships/${ownershipId}`, payload)
       .pipe(catchError((err) => this.handleError(err)));
   }
 

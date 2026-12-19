@@ -9,11 +9,10 @@ from app.modules.auth.models import SecurityAuditLog
 from app.modules.auth.security import hash_password
 from app.modules.rules.models import BuyRule, DryRunOpportunity
 from app.modules.users.models import Role, User, UserRole
-from app.modules.wallets.models import SimulatedWallet
 
 DEFAULT_ROLE_DEFINITIONS: tuple[tuple[str, str, str], ...] = (
     ("ADMIN", "Administrator", "Full system administration, user/role management, and audit logs."),
-    ("OPERATOR", "Operator", "Manage own simulated wallets, buy rules, and dry-run evaluations."),
+    ("OPERATOR", "Operator", "Manage own Telegram accounts, buy rules, and opportunity evaluations."),
     ("ANALYST", "Analyst", "Read market data, monitoring details, and own opportunity views."),
     ("VIEWER", "Viewer", "Read market data and high-level monitoring overview only."),
 )
@@ -46,11 +45,6 @@ def reassign_orphan_records_to_admin(
     db: Session, admin_user_id: int
 ) -> tuple[int, int, int]:
     """Assign any ownerless records (if present) to the bootstrap admin."""
-    w_res = db.execute(
-        update(SimulatedWallet)
-        .where(SimulatedWallet.owner_user_id.is_(None))
-        .values(owner_user_id=admin_user_id)
-    )
     r_res = db.execute(
         update(BuyRule)
         .where(BuyRule.owner_user_id.is_(None))
@@ -61,7 +55,7 @@ def reassign_orphan_records_to_admin(
         .where(DryRunOpportunity.owner_user_id.is_(None))
         .values(owner_user_id=admin_user_id)
     )
-    return int(w_res.rowcount or 0), int(r_res.rowcount or 0), int(o_res.rowcount or 0)
+    return 0, int(r_res.rowcount or 0), int(o_res.rowcount or 0)
 
 
 def create_bootstrap_admin(

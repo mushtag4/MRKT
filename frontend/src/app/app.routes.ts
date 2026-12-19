@@ -64,6 +64,20 @@ export const routes: Routes = [
       import('./features/opportunities/opportunities.component').then((m) => m.OpportunitiesComponent),
   },
   {
+    path: 'telegram-accounts',
+    canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
+    loadComponent: () =>
+      import('./features/telegram-accounts/telegram-accounts.component').then(
+        (m) => m.TelegramAccountsComponent,
+      ),
+  },
+  {
+    path: 'purchases',
+    canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
+    loadComponent: () =>
+      import('./features/purchases/purchases.component').then((m) => m.PurchasesComponent),
+  },
+  {
     path: 'kill-switch',
     canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
     loadComponent: () =>

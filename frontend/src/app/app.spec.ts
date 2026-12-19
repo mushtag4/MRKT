@@ -220,6 +220,7 @@ describe('MRKT Phase 04 Frontend', () => {
     // Opportunities
     const opp = TestBed.createComponent(OpportunitiesComponent);
     opp.detectChanges();
+    httpMock.expectOne((r) => r.url.endsWith('/telegram-accounts')).flush([]);
     httpMock.expectOne((r) => r.url.endsWith('/opportunities/rules')).flush([]);
     httpMock
       .expectOne((r) => r.url.endsWith('/listings'))

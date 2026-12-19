@@ -233,22 +233,43 @@ export type OpportunityDecision =
   | 'REJECTED_DISCOUNT'
   | 'REJECTED_PROFIT'
   | 'REJECTED_ROI'
-  | 'REJECTED_BUDGET'
+  | 'REJECTED_NO_ELIGIBLE_ACCOUNT'
+  | 'REJECTED_INSUFFICIENT_BALANCE'
+  | 'REJECTED_ACCOUNT_CONFLICT'
+  | 'REJECTED_ACCOUNT_DISCONNECTED'
   | 'REJECTED_CURRENCY'
   | 'REJECTED_STALE_DATA'
   | 'REJECTED_DUPLICATE'
   | 'REJECTED_KILL_SWITCH'
   | 'INSUFFICIENT_DATA';
 
+export interface TelegramAccountItem {
+  id: number;
+  owner_user_id: number;
+  account_code: string;
+  display_name: string;
+  account_label: string | null;
+  has_encrypted_session: boolean;
+  connection_state: string;
+  is_active: boolean;
+  last_connected_at: string | null;
+  last_balance_amount: string | null;
+  last_balance_currency: string | null;
+  balance_verified_at: string | null;
+  is_operation_locked: boolean;
+  created_at: string;
+}
+
 export interface BuyRuleItem {
   id: number;
   name: string;
-  wallet_id: number;
-  wallet_code: string;
   collection: string | null;
   model: string | null;
   backdrop: string | null;
   symbol: string | null;
+  gift_number: number | null;
+  allowed_account_ids: number[];
+  allowed_account_codes: string[];
   currency: string;
   max_buy_price: string;
   min_discount_pct: string;
@@ -267,9 +288,8 @@ export interface DryRunOpportunityItem {
   rule_name: string;
   listing_id: number;
   reference_listing_id: number | null;
-  wallet_id: number;
-  wallet_code: string;
-  wallet_remaining_budget: string;
+  selected_account_id: number | null;
+  selected_account_code: string | null;
   decision: OpportunityDecision;
   currency: string;
   candidate_price: string;
@@ -282,6 +302,47 @@ export interface DryRunOpportunityItem {
   reasons: string[];
   is_test_mock: boolean;
   evaluated_at: string;
+}
+
+export interface PurchaseRecordItem {
+  id: number;
+  rule_id: number;
+  rule_name: string;
+  opportunity_id: number | null;
+  account_id: number;
+  account_code: string;
+  listing_id: number;
+  source_code: string;
+  external_listing_id: string;
+  purchase_price: string;
+  fees_paid: string;
+  total_cost: string;
+  currency: string;
+  status: string;
+  failure_reason: string | null;
+  reconciled_at: string | null;
+  executed_at: string;
+}
+
+export interface GiftOwnershipItem {
+  id: number;
+  account_id: number;
+  account_code: string;
+  purchase_record_id: number;
+  gift_identity_id: number;
+  collection: string;
+  model: string | null;
+  backdrop: string | null;
+  symbol: string | null;
+  gift_number: number | null;
+  acquisition_cost: string;
+  currency: string;
+  status: 'OWNED' | 'LISTED_MANUAL' | 'SOLD_MANUAL' | 'TRANSFERRED';
+  manual_sale_price: string | null;
+  manual_sale_currency: string | null;
+  sold_at: string | null;
+  acquired_at: string;
+  notes: string | null;
 }
 
 export interface PaginatedOpportunities {

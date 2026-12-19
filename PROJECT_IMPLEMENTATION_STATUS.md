@@ -10,8 +10,8 @@
 
 | Requirement ID | Required Function | Current Status | Evidence | Gap | Priority |
 |---|---|---|---|---|---|
-| `FR-01` | إدارة قواعد الاقتناص (إنشاء/تعديل/إيقاف/استنساخ) | `PARTIAL` (`SCOPE_ALIGNED` لـ V1) | `opportunities.py` (`POST`, `PATCH`, `POST /clone`), `rules/engine.py`, `OpportunitiesComponent` بدون محافظ افتراضية | واجهة `/opportunities` تدعم الإنشاء والتقييم وعرض القواعد، ولا تزال أزرار التعديل/الاستنساخ على API فقط | `P1` |
-| `FR-02` | اختيار Collection/Model/Backdrop/Symbol/رقم الهدية | `PARTIAL` | `BuyRule` (`collection/model/backdrop/symbol`) + حقول إدخالها في `OpportunitiesComponent` | ينقصه **`gift_number`** في جدول `buy_rules` (ينتظر موافقة Migration) | `P1` |
+| `FR-01` | إدارة قواعد الاقتناص (إنشاء/تعديل/إيقاف/استنساخ) | `REAL` (`SCOPE_ALIGNED` لـ V1) | `opportunities.py` (`POST`, `PATCH`, `POST /clone`), `rules/engine.py`, `OpportunitiesComponent` مرتبطة بـ `allowed_account_ids` بدون محافظ افتراضية | إغلاق كامل لتبعية `SimulatedWallet` / Anchor Wallet في V1 | `P1` |
+| `FR-02` | اختيار Collection/Model/Backdrop/Symbol/رقم الهدية | `REAL` (`SCOPE_ALIGNED` لـ V1) | `BuyRule.gift_number` (Migration `d9a4c3e2b810`) + مطابقة `listing.gift_number` في `RuleEngineService._matches_rule_attributes` + حقل `gift_number` في `/opportunities` | مكتمل على مستوى القواعد والـ API والواجهة وقاعدة الاختبار | `P1` |
 | `FR-03` | الاقتصار على الهدايا القابلة للتداول | `PARTIAL` | `marketplaces/contracts.py` (`resale_listing`) | غير مرتبط بأي سوق حقيقي بعد (بيانات Mock فقط) | `P1` |
 | `FR-04` | تحديد سوق الشراء | `NOT IMPLEMENTED` | `BuyRule` لا يحتوي `buy_market` | يجب إضافة `buy_market` إلى النموذج وAPI وUI ومحرك القواعد | `P0` |
 | `FR-05` | تحديد أسواق المقارنة (مع كون Portals قراءة فقط) | `NOT IMPLEMENTED` | `BuyRule` لا يحتوي `reference_markets` | لا اختيار لمصادر المقارنة داخل القاعدة؛ ولا توجد مصادر حية | `P1` |
@@ -26,16 +26,16 @@
 | `FR-14` | إظهار مصدر السعر المرجعي واستبعاد العرض المرشح | `PARTIAL` | `comparison_service.py`, `DryRunOpportunity.reference_listing_id` | يعمل في Dry-run فقط (بيانات Mock) | `P1` |
 | `FR-15` | حماية من تلاعب/قدم/نقص السعر المرجعي | `PARTIAL` | `rules/engine.py` (`REJECTED_STALE_DATA`, `INSUFFICIENT_DATA`) | لا يوجد كشف قفزات سعرية إحصائية (`outlier` — `T-06`) | `P1` |
 | `FR-16` | تسجيل العملة الأصلية وتحويل `GRAM/Stars/TON` بسعر صرف موثق لمقارنة الأسعار فقط | `PARTIAL` (`SCOPE_ALIGNED`) | `pricing/fx.py` المفصول تماماً عن `fx_contracts.py` ومسارات `/fx/*` المعطلة | نظام `YER` وواجهة `/fx` أُخرجا من التشغيل الفعلي في V1؛ وتمرير `fx_rate` حيّ لـ `/pricing/compare` ينتظر مزوداً موثقاً للعملات الثلاث | `P0` |
-| `FR-17` | دعم 5 حسابات Telegram مستقلة | `NOT IMPLEMENTED` | `modules/accounts/` (`1` سطر) | لا يوجد `TelegramAccount` أو جلسات أو رصيد أو ميزانية مستقلة | `P0` |
-| `FR-18` | ربط حسابات Telegram عبر QR Login | `NOT IMPLEMENTED` | `modules/accounts/` (`1` سطر) | غير منفذ | `P0` |
-| `FR-19` | عزل ومنع تجاوز ميزانية الحساب/المحفظة | `MOCK` (Dry-run) | `SimulatedWallet` + `FOR UPDATE` | لا توجد ميزانيات حقيقية لـ 5 حسابات ولا خزينة | `P0` |
-| `FR-20` | الشراء المتزامن مع قفل يمنع التكرار | `MOCK` (Dry-run) | `DryRunOpportunity` unique index | `modules/execution/` فارغ (`1` سطر) | `P0` |
-| `FR-21` | إعادة التحقق قبل الشراء الحقيقي | `NOT IMPLEMENTED` | `modules/execution/` (`1` سطر) | غير منفذ | `P0` |
-| `FR-22` | تسجيل نتيجة كل محاولة شراء | `NOT IMPLEMENTED` | لا يوجد جدول `PurchaseAttempt` | الموجود `DryRunOpportunity` للمحاكاة فقط | `P0` |
-| `FR-23` | تسوية النتيجة غير المؤكدة (`Reconciliation`) | `NOT IMPLEMENTED` | `modules/execution/` (`1` سطر) | غير منفذ | `P0` |
+| `FR-17` | دعم حسابات Telegram متعددة مستقلة | `REAL` (نموذج + API + UI) | `TelegramAccount` (`telegram_accounts`), `TelegramAccountService`, `/api/v1/telegram-accounts`, وشاشة `/telegram-accounts` | التوسع التشغيلي الحي لربط جلسات حسابات إضافية يعتمد على تسجيل دخول المستخدم المحلي | `P0` |
+| `FR-18` | ربط حسابات Telegram عبر QR Login | `NOT IMPLEMENTED` | `TelegramAccount` يدعم تخزين الجلسة المشفرة محلياً | QR Login التفاعلي في الواجهة غير منفذ بعد | `P0` |
+| `FR-19` | عزل ومنع تجاوز رصيد الحساب المختار (`Automatic Account Allocation`) | `REAL` (`SCOPE_ALIGNED` لـ V1) | `BuyRuleAccount`, `AccountAllocationService` (`SELECT ... FOR UPDATE`), `PurchaseExecutionService` | مختبر على PostgreSQL المعزول (`test_scope_alignment.py`, `test_phase_06_rules.py`, `test_phase09_core_requirements.py`) دون خلط أرصدة | `P0` |
+| `FR-20` | الشراء المتزامن مع قفل يمنع التكرار | `REAL` (تنسيق + قفل) | `PurchaseRecord` (`uq_purchase_records_active_listing`) + `active_operation_lock` على `TelegramAccount` | التنفيذ الحي مقفل (`fail-closed`: `IntegrationNotApprovedError`) حتى توفر مسار شراء رسمي ومصرح به | `P0` |
+| `FR-21` | إعادة التحقق قبل الشراء الحقيقي | `PARTIAL` | `PurchaseExecutionService` يفحص Kill Switch وحالة `ACTIVE` والرصيد والقفل قبل استدعاء `PurchaseExecutorProtocol` | ينتظر منفّذ شراء حقيقي مصرح به | `P0` |
+| `FR-22` | تسجيل نتيجة كل محاولة شراء | `REAL` | جدول `purchase_records` + `GET /api/v1/purchases` + شاشة `/purchases` | مختبر بمنفّذ محقون في الاختبارات؛ التنفيذ الحي مقفل | `P0` |
+| `FR-23` | تسوية النتيجة غير المؤكدة (`Reconciliation`) | `PARTIAL` | حالات `RECONCILIATION_REQUIRED` و`reconciled_at` في `PurchaseRecord` | آلية التسوية التلقائية الحية تُفعّل مع منفّذ الشراء المعتمد | `P0` |
 | `FR-24` | نظام الإشعارات (نجاح/فشل/سقف/نفاد ميزانية/انقطاع) | `NOT IMPLEMENTED` | `modules/notifications/` (`1` سطر) | غير منفذ | `P1` |
-| `FR-25` | المخزون (`InventoryItem`) | `NOT IMPLEMENTED` | `modules/ledger/` (`1` سطر) | لا يوجد جدول أو API أو UI | `P1` |
-| `FR-26` | البيع اليدوي وتتبع إعادة البيع | `NOT IMPLEMENTED` | `modules/ledger/` (`1` سطر) | غير منفذ | `P1` |
+| `FR-25` | المخزون (`GiftOwnership`) | `REAL` | جدول `gift_ownerships` + `GiftOwnershipService` + `GET /api/v1/ownerships` + شاشة `/purchases` | مكتمل على قاعدة الاختبار المعزولة | `P1` |
+| `FR-26` | البيع اليدوي وتتبع إعادة البيع | `REAL` | `PATCH /api/v1/ownerships/{id}` (`SOLD_MANUAL` / `LISTED_MANUAL`) + شاشة `/purchases` | مكتمل في V1 (البيع التلقائي مستبعد من V1) | `P1` |
 | `FR-27` | تنبيه ارتفاع القيمة | `NOT IMPLEMENTED` | `modules/notifications/` (`1` سطر) | غير منفذ | `P2` |
 | `FR-28` | سجل تدقيق غير قابل للتعديل من المستخدم العادي | `REAL` | `modules/auth/audit.py`, `GET /audit-logs` | Backend حقيقي؛ **تغيب صفحة Angular لعرضه** | `P2` |
 | `FR-29` | زر إيقاف طارئ شامل (`Kill Switch`) | `PARTIAL` | `SystemControlState`, `/kill-switch` UI (`P13-02`) | يوقف **Dry-run فقط** لأن محرك الشراء الحقيقي غير موجود | `P1` |

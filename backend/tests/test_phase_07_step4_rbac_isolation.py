@@ -121,8 +121,8 @@ def test_all_protected_routes_return_401_when_unauthenticated(client: TestClient
         ("GET", "/api/v1/monitoring/overview"),
         ("GET", "/api/v1/monitoring/sources"),
         ("GET", "/api/v1/monitoring/ingestion-runs"),
-        ("GET", "/api/v1/opportunities/wallets"),
-        ("POST", "/api/v1/opportunities/wallets"),
+        ("GET", "/api/v1/telegram-accounts"),
+        ("POST", "/api/v1/telegram-accounts"),
         ("GET", "/api/v1/opportunities/rules"),
         ("POST", "/api/v1/opportunities/rules"),
         ("PATCH", "/api/v1/opportunities/rules/1"),
@@ -211,22 +211,22 @@ def test_rbac_matrix_across_all_four_roles(
         assert client.get("/api/v1/monitoring/sources", headers=hdr).status_code == 200
         assert client.get("/api/v1/monitoring/ingestion-runs", headers=hdr).status_code == 200
 
-    # 3) Opportunities:
+    # 3) Telegram Accounts & Opportunities:
     # VIEWER blocked completely (403)
-    assert client.get("/api/v1/opportunities/wallets", headers=viewer_h).status_code == 403
+    assert client.get("/api/v1/telegram-accounts", headers=viewer_h).status_code == 403
     assert client.get("/api/v1/opportunities/rules", headers=viewer_h).status_code == 403
     assert client.get("/api/v1/opportunities", headers=viewer_h).status_code == 403
-    assert client.post("/api/v1/opportunities/wallets", json={"code": "vw", "name": "vw", "max_budget": "10"}, headers=viewer_h).status_code == 403
-    assert client.post("/api/v1/opportunities/rules", json={"name": "vr", "wallet_id": 1, "max_buy_price": "10"}, headers=viewer_h).status_code == 403
+    assert client.post("/api/v1/telegram-accounts", json={"account_code": "vw", "display_name": "vw"}, headers=viewer_h).status_code == 403
+    assert client.post("/api/v1/opportunities/rules", json={"name": "vr", "max_buy_price": "10"}, headers=viewer_h).status_code == 403
     assert client.patch("/api/v1/opportunities/rules/1", json={"max_buy_price": "11"}, headers=viewer_h).status_code == 403
     assert client.post("/api/v1/opportunities/evaluate", json={"rule_id": 1, "listing_id": l1.id}, headers=viewer_h).status_code == 403
 
-    # ANALYST can read own wallets/rules/opportunities (200), but cannot write/evaluate (403)
-    assert client.get("/api/v1/opportunities/wallets", headers=analyst_h).status_code == 200
+    # ANALYST can read own accounts/rules/opportunities (200), but cannot write/evaluate (403)
+    assert client.get("/api/v1/telegram-accounts", headers=analyst_h).status_code == 200
     assert client.get("/api/v1/opportunities/rules", headers=analyst_h).status_code == 200
     assert client.get("/api/v1/opportunities", headers=analyst_h).status_code == 200
-    assert client.post("/api/v1/opportunities/wallets", json={"code": "aw", "name": "aw", "max_budget": "10"}, headers=analyst_h).status_code == 403
-    assert client.post("/api/v1/opportunities/rules", json={"name": "ar", "wallet_id": 1, "max_buy_price": "10"}, headers=analyst_h).status_code == 403
+    assert client.post("/api/v1/telegram-accounts", json={"account_code": "aw", "display_name": "aw"}, headers=analyst_h).status_code == 403
+    assert client.post("/api/v1/opportunities/rules", json={"name": "ar", "max_buy_price": "10"}, headers=analyst_h).status_code == 403
     assert client.patch("/api/v1/opportunities/rules/1", json={"max_buy_price": "11"}, headers=analyst_h).status_code == 403
     assert client.post("/api/v1/opportunities/evaluate", json={"rule_id": 1, "listing_id": l1.id}, headers=analyst_h).status_code == 403
 
@@ -294,18 +294,24 @@ def test_cross_owner_data_isolation_between_operators(
     _, op_b_h = _create_user_with_token(db_session, step4_settings, username="op_b", role_code="OPERATOR")
     _, admin_h = _create_user_with_token(db_session, step4_settings, username="iso_admin", role_code="ADMIN")
 
-    # Operator A creates wallet, rule, and evaluates opportunity
-    w_a = client.post(
-        "/api/v1/opportunities/wallets",
-        json={"code": "wallet_a", "name": "Wallet A", "max_budget": "200.00"},
+    # Operator A creates Telegram account, rule, and evaluates opportunity
+    acc_a = client.post(
+        "/api/v1/telegram-accounts",
+        json={
+            "account_code": "acc_a",
+            "display_name": "Account A",
+            "connection_state": "CONNECTED",
+            "last_balance_amount": "200.00",
+            "last_balance_currency": "TON",
+        },
         headers=op_a_h,
     )
-    assert w_a.status_code == 201
-    w_a_id = w_a.json()["id"]
+    assert acc_a.status_code == 201
+    acc_a_id = acc_a.json()["id"]
 
     r_a = client.post(
         "/api/v1/opportunities/rules",
-        json={"name": "Rule A", "wallet_id": w_a_id, "max_buy_price": "90.00"},
+        json={"name": "Rule A", "allowed_account_ids": [acc_a_id], "max_buy_price": "90.00"},
         headers=op_a_h,
     )
     assert r_a.status_code == 201
@@ -319,16 +325,16 @@ def test_cross_owner_data_isolation_between_operators(
     assert eval_a.status_code == 200
     assert eval_a.json()["decision"] == "APPROVED_FOR_DRY_RUN"
 
-    # Operator B sees 0 wallets, 0 rules, 0 opportunities
-    assert client.get("/api/v1/opportunities/wallets", headers=op_b_h).json() == []
+    # Operator B sees 0 accounts, 0 rules, 0 opportunities
+    assert client.get("/api/v1/telegram-accounts", headers=op_b_h).json() == []
     assert client.get("/api/v1/opportunities/rules", headers=op_b_h).json() == []
     assert client.get("/api/v1/opportunities", headers=op_b_h).json()["total"] == 0
 
-    # Operator B cannot bind rule to Wallet A, patch Rule A, or evaluate Rule A (403)
+    # Operator B cannot bind rule to Account A, patch Rule A, or evaluate Rule A (403)
     assert (
         client.post(
             "/api/v1/opportunities/rules",
-            json={"name": "Steal Wallet A", "wallet_id": w_a_id, "max_buy_price": "90.00"},
+            json={"name": "Steal Account A", "allowed_account_ids": [acc_a_id], "max_buy_price": "90.00"},
             headers=op_b_h,
         ).status_code
         == 403
@@ -351,7 +357,7 @@ def test_cross_owner_data_isolation_between_operators(
     )
 
     # ADMIN can still view all
-    assert len(client.get("/api/v1/opportunities/wallets", headers=admin_h).json()) >= 1
+    assert len(client.get("/api/v1/telegram-accounts", headers=admin_h).json()) >= 1
     assert client.get("/api/v1/opportunities", headers=admin_h).json()["total"] >= 1
 
     # Audit log recorded cross-owner denial attempts

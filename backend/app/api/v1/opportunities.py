@@ -1,4 +1,4 @@
-"""REST API endpoints for Buy Rules, Kill Switch, and Opportunity Evaluations (V1 Aligned)."""
+"""REST API endpoints for Buy Rules, Kill Switch, and Opportunity Evaluations (V1)."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -11,7 +11,8 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.modules.auth.audit import AuditService
 from app.modules.auth.dependencies import get_client_ip, require_roles
-from app.modules.rules.engine import PermissionDeniedError, RuleEngineService, is_v1_anchor_wallet
+from app.modules.rules.engine import PermissionDeniedError, RuleEngineService
+from app.modules.rules.models import BuyRule
 from app.modules.users.models import User
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
@@ -20,7 +21,6 @@ _service = RuleEngineService()
 
 class BuyRuleCreateSchema(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
-    wallet_id: int | None = Field(default=None, ge=1)
     currency: str = Field(default="TON")
     max_buy_price: Decimal = Field(..., gt=0)
     min_discount_pct: Decimal = Field(default=Decimal("0.00"), ge=0)
@@ -32,12 +32,16 @@ class BuyRuleCreateSchema(BaseModel):
     model: str | None = None
     backdrop: str | None = None
     symbol: str | None = None
+    gift_number: int | None = Field(default=None, ge=1)
+    allowed_account_ids: list[int] = Field(default_factory=list)
     require_known_fees: bool = True
     allow_mock: bool = False
 
 
 class BuyRuleUpdateSchema(BaseModel):
     name: str | None = None
+    gift_number: int | None = Field(default=None, ge=1)
+    allowed_account_ids: list[int] | None = None
     max_buy_price: Decimal | None = Field(default=None, gt=0)
     min_discount_pct: Decimal | None = Field(default=None, ge=0)
     min_expected_profit: Decimal | None = Field(default=None, ge=0)
@@ -52,12 +56,13 @@ class BuyRuleUpdateSchema(BaseModel):
 class BuyRuleSchema(BaseModel):
     id: int
     name: str
-    wallet_id: int
-    wallet_code: str
     collection: str | None
     model: str | None
     backdrop: str | None
     symbol: str | None
+    gift_number: int | None
+    allowed_account_ids: list[int]
+    allowed_account_codes: list[str]
     currency: str
     max_buy_price: Decimal
     min_discount_pct: Decimal
@@ -98,9 +103,8 @@ class DryRunOpportunitySchema(BaseModel):
     rule_name: str
     listing_id: int
     reference_listing_id: int | None
-    wallet_id: int
-    wallet_code: str
-    wallet_remaining_budget: Decimal
+    selected_account_id: int | None
+    selected_account_code: str | None
     decision: str
     currency: str
     candidate_price: Decimal
@@ -122,34 +126,39 @@ class PaginatedOpportunitiesSchema(BaseModel):
     page_size: int
 
 
+def _rule_to_schema(r: BuyRule) -> BuyRuleSchema:
+    allowed_links = [lnk for lnk in r.account_links if lnk.is_allowed]
+    return BuyRuleSchema(
+        id=r.id,
+        name=r.name,
+        collection=r.collection,
+        model=r.model,
+        backdrop=r.backdrop,
+        symbol=r.symbol,
+        gift_number=r.gift_number,
+        allowed_account_ids=[lnk.account_id for lnk in allowed_links],
+        allowed_account_codes=[lnk.account.account_code for lnk in allowed_links if lnk.account is not None],
+        currency=r.currency,
+        max_buy_price=r.max_buy_price,
+        min_discount_pct=r.min_discount_pct,
+        min_expected_profit=r.min_expected_profit,
+        min_roi_pct=r.min_roi_pct,
+        transaction_cost=r.transaction_cost,
+        conversion_cost=r.conversion_cost,
+        require_known_fees=r.require_known_fees,
+        allow_mock=r.allow_mock,
+        is_active=r.is_active,
+    )
+
+
 @router.get("/rules", response_model=list[BuyRuleSchema])
 def list_rules(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
     db: Session = Depends(get_db),
 ) -> list[BuyRuleSchema]:
-    """List configured buy rules scoped by ownership."""
     is_admin = "ADMIN" in current_user.role_codes
     return [
-        BuyRuleSchema(
-            id=r.id,
-            name=r.name,
-            wallet_id=r.wallet_id,
-            wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
-            collection=r.collection,
-            model=r.model,
-            backdrop=r.backdrop,
-            symbol=r.symbol,
-            currency=r.currency,
-            max_buy_price=r.max_buy_price,
-            min_discount_pct=r.min_discount_pct,
-            min_expected_profit=r.min_expected_profit,
-            min_roi_pct=r.min_roi_pct,
-            transaction_cost=r.transaction_cost,
-            conversion_cost=r.conversion_cost,
-            require_known_fees=r.require_known_fees,
-            allow_mock=r.allow_mock,
-            is_active=r.is_active,
-        )
+        _rule_to_schema(r)
         for r in _service.list_rules(db, owner_user_id=current_user.id, is_admin=is_admin)
     ]
 
@@ -161,13 +170,11 @@ def create_rule(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
     db: Session = Depends(get_db),
 ) -> BuyRuleSchema:
-    """Create a new buy evaluation rule bound to an owned wallet."""
     is_admin = "ADMIN" in current_user.role_codes
     try:
         r = _service.create_rule(
             db,
             name=payload.name,
-            wallet_id=payload.wallet_id,
             currency=payload.currency,
             max_buy_price=payload.max_buy_price,
             min_discount_pct=payload.min_discount_pct,
@@ -179,6 +186,8 @@ def create_rule(
             model=payload.model,
             backdrop=payload.backdrop,
             symbol=payload.symbol,
+            gift_number=payload.gift_number,
+            allowed_account_ids=payload.allowed_account_ids,
             require_known_fees=payload.require_known_fees,
             allow_mock=payload.allow_mock,
             owner_user_id=current_user.id,
@@ -192,7 +201,7 @@ def create_rule(
             action="ACCESS_DENIED_CROSS_OWNER",
             status="FAILURE",
             target_type="rule",
-            target_id=str(payload.wallet_id or "v1_anchor"),
+            target_id="new",
             ip_address=get_client_ip(request),
         )
         db.commit()
@@ -209,26 +218,7 @@ def create_rule(
         ip_address=get_client_ip(request),
     )
     db.commit()
-    return BuyRuleSchema(
-        id=r.id,
-        name=r.name,
-        wallet_id=r.wallet_id,
-        wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
-        collection=r.collection,
-        model=r.model,
-        backdrop=r.backdrop,
-        symbol=r.symbol,
-        currency=r.currency,
-        max_buy_price=r.max_buy_price,
-        min_discount_pct=r.min_discount_pct,
-        min_expected_profit=r.min_expected_profit,
-        min_roi_pct=r.min_roi_pct,
-        transaction_cost=r.transaction_cost,
-        conversion_cost=r.conversion_cost,
-        require_known_fees=r.require_known_fees,
-        allow_mock=r.allow_mock,
-        is_active=r.is_active,
-    )
+    return _rule_to_schema(r)
 
 
 @router.patch("/rules/{rule_id}", response_model=BuyRuleSchema)
@@ -239,13 +229,14 @@ def update_rule(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
     db: Session = Depends(get_db),
 ) -> BuyRuleSchema:
-    """Update an existing buy evaluation rule (owner or ADMIN)."""
     is_admin = "ADMIN" in current_user.role_codes
     try:
         r = _service.update_rule(
             db,
             rule_id,
             name=payload.name,
+            gift_number=payload.gift_number,
+            allowed_account_ids=payload.allowed_account_ids,
             max_buy_price=payload.max_buy_price,
             min_discount_pct=payload.min_discount_pct,
             min_expected_profit=payload.min_expected_profit,
@@ -285,26 +276,7 @@ def update_rule(
         ip_address=get_client_ip(request),
     )
     db.commit()
-    return BuyRuleSchema(
-        id=r.id,
-        name=r.name,
-        wallet_id=r.wallet_id,
-        wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
-        collection=r.collection,
-        model=r.model,
-        backdrop=r.backdrop,
-        symbol=r.symbol,
-        currency=r.currency,
-        max_buy_price=r.max_buy_price,
-        min_discount_pct=r.min_discount_pct,
-        min_expected_profit=r.min_expected_profit,
-        min_roi_pct=r.min_roi_pct,
-        transaction_cost=r.transaction_cost,
-        conversion_cost=r.conversion_cost,
-        require_known_fees=r.require_known_fees,
-        allow_mock=r.allow_mock,
-        is_active=r.is_active,
-    )
+    return _rule_to_schema(r)
 
 
 @router.post("/rules/{rule_id}/clone", response_model=BuyRuleSchema, status_code=201)
@@ -315,7 +287,6 @@ def clone_rule(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
     db: Session = Depends(get_db),
 ) -> BuyRuleSchema:
-    """Clone a BuyRule into a new inactive rule with zero history (FR-01)."""
     is_admin = "ADMIN" in current_user.role_codes
     try:
         r = _service.clone_rule(
@@ -351,26 +322,7 @@ def clone_rule(
         details={"source_rule_id": rule_id},
     )
     db.commit()
-    return BuyRuleSchema(
-        id=r.id,
-        name=r.name,
-        wallet_id=r.wallet_id,
-        wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
-        collection=r.collection,
-        model=r.model,
-        backdrop=r.backdrop,
-        symbol=r.symbol,
-        currency=r.currency,
-        max_buy_price=r.max_buy_price,
-        min_discount_pct=r.min_discount_pct,
-        min_expected_profit=r.min_expected_profit,
-        min_roi_pct=r.min_roi_pct,
-        transaction_cost=r.transaction_cost,
-        conversion_cost=r.conversion_cost,
-        require_known_fees=r.require_known_fees,
-        allow_mock=r.allow_mock,
-        is_active=r.is_active,
-    )
+    return _rule_to_schema(r)
 
 
 @router.get("/kill-switch", response_model=KillSwitchStateSchema)
@@ -378,7 +330,6 @@ def get_kill_switch(
     _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
     db: Session = Depends(get_db),
 ) -> KillSwitchStateSchema:
-    """Read the Global Kill Switch state (FR-29)."""
     state = _service.get_kill_switch_state(db)
     return KillSwitchStateSchema(
         kill_switch_enabled=state.kill_switch_enabled,
@@ -395,7 +346,6 @@ def update_kill_switch(
     admin_user: User = Depends(require_roles("ADMIN")),
     db: Session = Depends(get_db),
 ) -> KillSwitchStateSchema:
-    """Enable or disable the Global Kill Switch (ADMIN only, audit logged)."""
     state = _service.set_kill_switch(
         db,
         enabled=payload.enabled,
@@ -429,7 +379,6 @@ def evaluate_opportunity(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
     db: Session = Depends(get_db),
 ) -> DryRunOpportunitySchema:
-    """Evaluate a listing against a BuyRule in strict dry-run mode (owner or ADMIN)."""
     settings = get_settings()
     is_admin = "ADMIN" in current_user.role_codes
     try:
@@ -468,7 +417,7 @@ def evaluate_opportunity(
         target_type="opportunity",
         target_id=str(view.id),
         ip_address=get_client_ip(request),
-        details={"decision": view.decision},
+        details={"decision": view.decision, "selected_account_id": view.selected_account_id},
     )
     db.commit()
 
@@ -478,9 +427,8 @@ def evaluate_opportunity(
         rule_name=view.rule_name,
         listing_id=view.listing_id,
         reference_listing_id=view.reference_listing_id,
-        wallet_id=view.wallet_id,
-        wallet_code=view.wallet_code,
-        wallet_remaining_budget=view.wallet_remaining_budget,
+        selected_account_id=view.selected_account_id,
+        selected_account_code=view.selected_account_code,
         decision=view.decision,
         currency=view.currency,
         candidate_price=view.candidate_price,
@@ -506,7 +454,6 @@ def list_opportunities(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
     db: Session = Depends(get_db),
 ) -> PaginatedOpportunitiesSchema:
-    """List dry-run opportunity evaluations scoped by ownership."""
     settings = get_settings()
     is_admin = "ADMIN" in current_user.role_codes
     try:
@@ -532,9 +479,8 @@ def list_opportunities(
                 rule_name=v.rule_name,
                 listing_id=v.listing_id,
                 reference_listing_id=v.reference_listing_id,
-                wallet_id=v.wallet_id,
-                wallet_code=v.wallet_code,
-                wallet_remaining_budget=v.wallet_remaining_budget,
+                selected_account_id=v.selected_account_id,
+                selected_account_code=v.selected_account_code,
                 decision=v.decision,
                 currency=v.currency,
                 candidate_price=v.candidate_price,

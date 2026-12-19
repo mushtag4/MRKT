@@ -12,8 +12,11 @@ from sqlalchemy.orm import Session
 
 from app.core.database import SessionLocal
 from app.main import app
+from app.modules.accounts.models import TelegramAccount
+from app.modules.accounts.service import TelegramAccountService
 from app.modules.auth.models import SecurityAuditLog
 from app.modules.auth.security import create_access_token
+from app.modules.execution.service import ExecutionReceipt, PurchaseExecutionService
 from app.modules.gifts.models import GiftCollection, GiftIdentityModel
 from app.modules.listings.models import MarketListing
 from app.modules.marketplaces.models import MarketDataSource, SourceStatus
@@ -22,7 +25,6 @@ from app.modules.pricing.fx import FxConversionError, FxRateQuote, convert_curre
 from app.modules.rules.engine import RuleEngineService
 from app.modules.rules.models import BuyRule, DryRunOpportunity, SystemControlState
 from app.modules.users.models import Role, User, UserRole
-from app.modules.wallets.models import SimulatedWallet
 
 NOW = datetime(2026, 12, 18, 12, 0, 0, tzinfo=timezone.utc)
 TTL_MAP = {"p9_src_a": 600, "p9_src_b": 600}
@@ -107,9 +109,11 @@ def _make_listing(
 
 
 def _cleanup_p9_rows(db: Session) -> None:
+    db.execute(text("DELETE FROM gift_ownerships WHERE owner_user_id IN (SELECT id FROM users WHERE username LIKE 'p9_%')"))
+    db.execute(text("DELETE FROM purchase_records WHERE account_id IN (SELECT id FROM telegram_accounts WHERE owner_user_id IN (SELECT id FROM users WHERE username LIKE 'p9_%'))"))
     db.execute(text("DELETE FROM dry_run_opportunities WHERE listing_id IN (SELECT id FROM market_listings WHERE external_listing_id LIKE 'p9_%') OR rule_id IN (SELECT id FROM buy_rules WHERE owner_user_id IN (SELECT id FROM users WHERE username LIKE 'p9_%'))"))
     db.execute(text("DELETE FROM buy_rules WHERE owner_user_id IN (SELECT id FROM users WHERE username LIKE 'p9_%')"))
-    db.execute(text("DELETE FROM simulated_wallets WHERE owner_user_id IN (SELECT id FROM users WHERE username LIKE 'p9_%')"))
+    db.execute(text("DELETE FROM telegram_accounts WHERE owner_user_id IN (SELECT id FROM users WHERE username LIKE 'p9_%')"))
     db.execute(text("DELETE FROM market_listings WHERE external_listing_id LIKE 'p9_%'"))
     db.execute(text("DELETE FROM price_observations WHERE gift_identity_id IN (SELECT id FROM gift_identities WHERE collection_id IN (SELECT id FROM gift_collections WHERE slug LIKE 'p9col-%'))"))
     db.execute(text("DELETE FROM gift_identities WHERE collection_id IN (SELECT id FROM gift_collections WHERE slug LIKE 'p9col-%')"))
@@ -152,15 +156,23 @@ def test_fr13_roi_below_equal_above_and_costs(db_session: Session):
     # Reference: price=120 => net_profit=20 => ROI=20.00%
     cand = _make_listing(db_session, src_a, ident, price=Decimal("90"), fees=Decimal("5"))
     _make_listing(db_session, src_b, ident, price=Decimal("120"), fees=Decimal("0"))
-    wallet = svc.create_wallet(
-        db_session, code=f"w_{uuid.uuid4().hex[:6]}", name="W1", max_budget=Decimal("500"), owner_user_id=user.id, commit=False
+    acc_svc = TelegramAccountService()
+    account = acc_svc.create_account(
+        db_session,
+        account_code=f"a_{uuid.uuid4().hex[:6]}",
+        display_name="P9 Account",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("500"),
+        last_balance_currency="TON",
+        owner_user_id=user.id,
+        commit=False,
     )
 
     # 1) min_roi_pct = 25.00% -> REJECTED_ROI
     rule_high = svc.create_rule(
         db_session,
         name="ROI 25",
-        wallet_id=wallet.id,
+        allowed_account_ids=[account.id],
         currency="TON",
         max_buy_price=Decimal("150"),
         min_roi_pct=Decimal("25.00"),
@@ -180,7 +192,7 @@ def test_fr13_roi_below_equal_above_and_costs(db_session: Session):
     rule_eq = svc.create_rule(
         db_session,
         name="ROI 20",
-        wallet_id=wallet.id,
+        allowed_account_ids=[account.id],
         currency="TON",
         max_buy_price=Decimal("150"),
         min_roi_pct=Decimal("20.00"),
@@ -199,7 +211,7 @@ def test_fr13_roi_below_equal_above_and_costs(db_session: Session):
     rule_low = svc.create_rule(
         db_session,
         name="ROI 10",
-        wallet_id=wallet.id,
+        allowed_account_ids=[account.id],
         currency="TON",
         max_buy_price=Decimal("150"),
         min_roi_pct=Decimal("10.00"),
@@ -279,44 +291,68 @@ def test_fr16_fx_conversion_documented_missing_and_stale(db_session: Session):
 
 
 def test_fr19_wallet_budget_isolation_and_concurrency():
-    """Scenarios 8 & 9: Isolated wallet budgets and concurrent evaluations cannot over-spend."""
+    """Scenarios 8 & 9: Isolated TelegramAccount balances and concurrent purchases cannot overspend."""
     svc = RuleEngineService()
+    acc_svc = TelegramAccountService()
+    exec_svc = PurchaseExecutionService()
     with SessionLocal() as db:
         user = _make_user(db)
         src_a = _make_source(db, "p9_src_a")
         src_b = _make_source(db, "p9_src_b")
         ident = _make_gift_identity(db)
-        # Budget = 100 TON; each listing costs 80 TON => only 1 can be approved
-        w1 = svc.create_wallet(
-            db, code=f"w1_{uuid.uuid4().hex[:6]}", name="Buy1", max_budget=Decimal("100"), owner_user_id=user.id, commit=False
+        a1 = acc_svc.create_account(
+            db,
+            account_code=f"a1_{uuid.uuid4().hex[:6]}",
+            display_name="Acc1",
+            connection_state="CONNECTED",
+            last_balance_amount=Decimal("100"),
+            last_balance_currency="TON",
+            owner_user_id=user.id,
+            commit=False,
         )
-        w2 = svc.create_wallet(
-            db, code=f"w2_{uuid.uuid4().hex[:6]}", name="Buy2", max_budget=Decimal("500"), owner_user_id=user.id, commit=False
+        a2 = acc_svc.create_account(
+            db,
+            account_code=f"a2_{uuid.uuid4().hex[:6]}",
+            display_name="Acc2",
+            connection_state="CONNECTED",
+            last_balance_amount=Decimal("500"),
+            last_balance_currency="TON",
+            owner_user_id=user.id,
+            commit=False,
         )
         l1 = _make_listing(db, src_a, ident, price=Decimal("80"), fees=Decimal("0"))
         l2 = _make_listing(db, src_a, ident, price=Decimal("80"), fees=Decimal("0"))
         _make_listing(db, src_b, ident, price=Decimal("120"), fees=Decimal("0"))
         rule = svc.create_rule(
-            db, name="IsoRule", wallet_id=w1.id, currency="TON", max_buy_price=Decimal("150"), owner_user_id=user.id, commit=False
+            db, name="IsoRule", allowed_account_ids=[a1.id], currency="TON", max_buy_price=Decimal("150"), owner_user_id=user.id, commit=False
         )
         db.commit()
-        rule_id, l1_id, l2_id, w1_id, w2_id = rule.id, l1.id, l2.id, w1.id, w2.id
+        rule_id, l1_id, l2_id, a1_id, a2_id = rule.id, l1.id, l2.id, a1.id, a2.id
 
-    def _run_eval(listing_id: int) -> str:
+    class _P9Executor:
+        def execute_purchase(self, *, account, listing, max_total_cost) -> ExecutionReceipt:
+            return ExecutionReceipt(confirmed=True, actual_price=listing.price, fees_paid=Decimal("0"))
+
+    def _run_exec(listing_id: int) -> str:
         with SessionLocal() as s:
-            res = svc.evaluate_opportunity(
-                s, rule_id=rule_id, listing_id=listing_id, ttl_map=TTL_MAP, now=NOW, commit=True
-            )
-            return res.decision
+            r_obj = s.get(BuyRule, rule_id)
+            l_obj = s.get(MarketListing, listing_id)
+            assert r_obj is not None and l_obj is not None
+            try:
+                rec = exec_svc.execute_for_listing(s, rule=r_obj, listing=l_obj, executor=_P9Executor(), commit=True)
+                return rec.status
+            except ValueError as exc:
+                s.rollback()
+                return "REJECTED_INSUFFICIENT_BALANCE" if "REJECTED_INSUFFICIENT_BALANCE" in str(exc) else str(exc)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
-        decisions = list(pool.map(_run_eval, [l1_id, l2_id]))
+        decisions = list(pool.map(_run_exec, [l1_id, l2_id]))
 
     try:
-        assert sorted(decisions) == ["APPROVED_FOR_DRY_RUN", "REJECTED_BUDGET"]
+        assert sorted(decisions) == ["CONFIRMED", "REJECTED_INSUFFICIENT_BALANCE"]
         with SessionLocal() as db:
-            assert db.get(SimulatedWallet, w1_id).spent_dry_run == Decimal("80.000000000")
-            assert db.get(SimulatedWallet, w2_id).spent_dry_run == Decimal("0.000000000")
+            assert db.get(TelegramAccount, a1_id).last_balance_amount == Decimal("20.000000000")
+            assert db.get(TelegramAccount, a2_id).last_balance_amount == Decimal("500.000000000")
     finally:
         with SessionLocal() as db:
             _cleanup_p9_rows(db)
@@ -325,19 +361,27 @@ def test_fr19_wallet_budget_isolation_and_concurrency():
 def test_fr01_clone_rule_creates_new_inactive_rule_without_history(db_session: Session):
     """Scenario 10: Cloning copies config with new ID, inactive state, and zero opportunity history."""
     svc = RuleEngineService()
+    acc_svc = TelegramAccountService()
     user = _make_user(db_session)
     src_a = _make_source(db_session, "p9_src_a")
     src_b = _make_source(db_session, "p9_src_b")
     ident = _make_gift_identity(db_session)
-    wallet = svc.create_wallet(
-        db_session, code=f"wc_{uuid.uuid4().hex[:6]}", name="WC", max_budget=Decimal("500"), owner_user_id=user.id, commit=False
+    account = acc_svc.create_account(
+        db_session,
+        account_code=f"ac_{uuid.uuid4().hex[:6]}",
+        display_name="AC",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("500"),
+        last_balance_currency="TON",
+        owner_user_id=user.id,
+        commit=False,
     )
     cand = _make_listing(db_session, src_a, ident, price=Decimal("80"), fees=Decimal("0"))
     _make_listing(db_session, src_b, ident, price=Decimal("120"), fees=Decimal("0"))
     orig = svc.create_rule(
         db_session,
         name="OriginalRule",
-        wallet_id=wallet.id,
+        allowed_account_ids=[account.id],
         currency="TON",
         max_buy_price=Decimal("100"),
         min_roi_pct=Decimal("15.00"),
@@ -371,14 +415,22 @@ def test_fr29_kill_switch_blocks_new_preserves_existing_and_enforces_admin_rbac(
     src_a = _make_source(db_session, "p9_src_a")
     src_b = _make_source(db_session, "p9_src_b")
     ident = _make_gift_identity(db_session)
-    wallet = svc.create_wallet(
-        db_session, code=f"wk_{uuid.uuid4().hex[:6]}", name="WK", max_budget=Decimal("500"), owner_user_id=admin.id, commit=False
+    acc_svc = TelegramAccountService()
+    account = acc_svc.create_account(
+        db_session,
+        account_code=f"ak_{uuid.uuid4().hex[:6]}",
+        display_name="AK",
+        connection_state="CONNECTED",
+        last_balance_amount=Decimal("500"),
+        last_balance_currency="TON",
+        owner_user_id=admin.id,
+        commit=False,
     )
     l1 = _make_listing(db_session, src_a, ident, price=Decimal("80"), fees=Decimal("0"))
     l2 = _make_listing(db_session, src_a, ident, price=Decimal("80"), fees=Decimal("0"))
     _make_listing(db_session, src_b, ident, price=Decimal("120"), fees=Decimal("0"))
     rule = svc.create_rule(
-        db_session, name="KSRule", wallet_id=wallet.id, currency="TON", max_buy_price=Decimal("150"), owner_user_id=admin.id, commit=False
+        db_session, name="KSRule", allowed_account_ids=[account.id], currency="TON", max_buy_price=Decimal("150"), owner_user_id=admin.id, commit=False
     )
     first = svc.evaluate_opportunity(db_session, rule_id=rule.id, listing_id=l1.id, ttl_map=TTL_MAP, now=NOW, commit=False)
     assert first.decision == "APPROVED_FOR_DRY_RUN"
@@ -411,11 +463,11 @@ def test_fr29_kill_switch_blocks_new_preserves_existing_and_enforces_admin_rbac(
     )
     assert audit_row is not None
 
-    # 11) New evaluation is blocked with REJECTED_KILL_SWITCH without spending wallet budget
+    # 11) New evaluation is blocked with REJECTED_KILL_SWITCH without touching account balance
     second = svc.evaluate_opportunity(db_session, rule_id=rule.id, listing_id=l2.id, ttl_map=TTL_MAP, now=NOW, commit=True)
     assert second.decision == "REJECTED_KILL_SWITCH"
-    db_session.refresh(wallet)
-    assert wallet.spent_dry_run == Decimal("80.000000000")
+    db_session.refresh(account)
+    assert account.last_balance_amount == Decimal("500.000000000")
 
     # 12) Existing recorded opportunity remains intact
     existing = db_session.get(DryRunOpportunity, first.id)

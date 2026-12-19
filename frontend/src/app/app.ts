@@ -41,6 +41,18 @@ export class App implements OnInit {
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
     {
+      path: '/telegram-accounts',
+      label: 'حسابات Telegram',
+      short: 'TA',
+      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
+    },
+    {
+      path: '/purchases',
+      label: 'المشتريات والملكية',
+      short: 'PR',
+      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
+    },
+    {
       path: '/monitoring',
       label: 'مراقبة المصادر',
       short: 'MN',

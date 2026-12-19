@@ -30,7 +30,6 @@ from app.modules.users.bootstrap import (
     reassign_orphan_records_to_admin,
 )
 from app.modules.users.models import ROLE_CODES, Role, User, UserRole
-from app.modules.wallets.models import SimulatedWallet
 
 BACKEND_DIR = Path(__file__).resolve().parents[1]
 
@@ -150,7 +149,6 @@ def test_bootstrap_admin_and_orphan_reassignment(db_session: Session) -> None:
     assert "AdminStrongPassword" not in logs[0].details_json
 
     # Verify zero orphan rows in ownership-protected tables
-    assert db_session.scalar(select(SimulatedWallet.id).where(SimulatedWallet.owner_user_id.is_(None))) is None
     assert db_session.scalar(select(BuyRule.id).where(BuyRule.owner_user_id.is_(None))) is None
     assert db_session.scalar(select(DryRunOpportunity.id).where(DryRunOpportunity.owner_user_id.is_(None))) is None
 
