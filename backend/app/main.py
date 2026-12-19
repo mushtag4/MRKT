@@ -9,6 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.v1.router import api_v1_router
 from app.core.config import get_settings
 from app.core.redis import close_redis_pools
+from app.modules.marketplaces.telegram_monitor import get_telegram_monitoring_manager
 
 
 @asynccontextmanager
@@ -17,6 +18,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
     try:
         yield
     finally:
+        await get_telegram_monitoring_manager().shutdown()
         close_redis_pools()
 
 

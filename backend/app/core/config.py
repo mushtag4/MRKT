@@ -57,6 +57,17 @@ class Settings(BaseSettings):
     auth_cookie_name: str = "mrkt_refresh_token"
     csrf_cookie_name: str = "mrkt_csrf_token"
 
+    # Telegram Native MTProto POC (read-only; opt-in via telegram_live_enabled=true)
+    telegram_live_enabled: bool = False
+    telegram_api_id: int | None = Field(default=None, gt=0)
+    telegram_api_hash: str | None = None
+    telegram_session_file: str | None = None
+    telegram_session_encryption_key: str | None = None
+    telegram_poll_interval_seconds: float = Field(default=15.0, ge=5.0)
+    telegram_request_timeout_seconds: float = Field(default=20.0, gt=0)
+    telegram_max_reconnect_attempts: int = Field(default=3, ge=1, le=10)
+    telegram_resale_page_limit: int = Field(default=20, ge=1, le=100)
+
 
 @lru_cache
 def get_settings() -> Settings:

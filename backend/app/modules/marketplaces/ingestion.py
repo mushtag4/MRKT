@@ -9,6 +9,7 @@ Connects MarketplaceReadAdapter implementations to PostgreSQL with:
 
 from collections.abc import Sequence
 from dataclasses import dataclass
+import re
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -25,6 +26,21 @@ from app.modules.marketplaces.models import (
     SourceStatus,
     utcnow,
 )
+
+
+_HEX_SECRET_RE = re.compile(r"\b[0-9a-fA-F]{32,}\b")
+_BEARER_RE = re.compile(r"(?i)(bearer\s+)[A-Za-z0-9._\-+/=]+")
+_ASSIGN_SECRET_RE = re.compile(
+    r"(?i)\b(api_hash|session_string|session|token|password|secret|key)\s*[:=]\s*['\"]?[^\s'\",;]+['\"]?"
+)
+
+
+def sanitize_error_message(message: str) -> str:
+    """Redact potential credentials, API hashes, tokens, or session strings from errors."""
+    cleaned = _BEARER_RE.sub(r"\1[REDACTED]", message)
+    cleaned = _ASSIGN_SECRET_RE.sub(r"\1=[REDACTED]", cleaned)
+    cleaned = _HEX_SECRET_RE.sub("[REDACTED_HEX]", cleaned)
+    return cleaned
 
 
 class SourceAccessBlockedError(IntegrationNotApprovedError):
@@ -116,7 +132,7 @@ class MarketDataIngestionService:
             listings = adapter.fetch_listings(collection)
         except Exception as exc:
             run.status = "FAILED"
-            run.error_message = f"{type(exc).__name__}: {exc}"
+            run.error_message = sanitize_error_message(f"{type(exc).__name__}: {exc}")
             run.finished_at = utcnow()
             db.flush()
             if commit:
@@ -128,7 +144,7 @@ class MarketDataIngestionService:
         for item in listings:
             try:
                 with db.begin_nested():
-                    self._validate_item_for_source(source, item)
+                    self._validate_item_for_source(source, item, allow_mock=allow_mock)
                     result = upsert_listing_detailed(
                         db=db,
                         source=source,
@@ -146,7 +162,7 @@ class MarketDataIngestionService:
                         run.observations_recorded += 1
             except Exception as exc:
                 run.records_rejected += 1
-                note = f"{type(exc).__name__}: {exc}"
+                note = sanitize_error_message(f"{type(exc).__name__}: {exc}")
                 run.error_message = (
                     note if not run.error_message else f"{run.error_message}; {note}"
                 )
@@ -165,12 +181,25 @@ class MarketDataIngestionService:
         return run
 
     @staticmethod
-    def _validate_item_for_source(source: MarketDataSource, item: MarketListingDTO) -> None:
+    def _validate_item_for_source(
+        source: MarketDataSource,
+        item: MarketListingDTO,
+        *,
+        allow_mock: bool = False,
+    ) -> None:
         if not isinstance(item, MarketListingDTO):
             raise TypeError(f"Expected MarketListingDTO, got {type(item).__name__}")
         if source.status == SourceStatus.MOCK_ONLY.value and not item.is_test_mock:
             raise ValueError(
                 f"Source '{source.code}' is MOCK_ONLY and cannot ingest non-mock data."
+            )
+        if not allow_mock and item.is_test_mock:
+            raise ValueError(
+                f"Live ingestion (allow_mock=False) for '{source.code}' rejected a MOCK record."
+            )
+        if source.status == SourceStatus.ENABLED.value and item.is_test_mock:
+            raise ValueError(
+                f"Live ENABLED source '{source.code}' cannot ingest MOCK records."
             )
 
     def ingest_many(

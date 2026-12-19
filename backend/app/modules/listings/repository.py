@@ -122,6 +122,11 @@ def upsert_listing_detailed(
         outcome: Literal["created", "updated", "unchanged", "ignored_stale"] = "created"
         should_record_observation = True
     else:
+        if listing.is_test_mock != dto.is_test_mock:
+            raise ValueError(
+                "Cannot mix MOCK and LIVE data on the same listing record "
+                f"({source.code}:{dto.listing_id})."
+            )
         if dto.observed_at < listing.observed_at:
             return UpsertListingResult(
                 listing=listing,

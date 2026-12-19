@@ -26,6 +26,51 @@ class FreshnessStatus(str, Enum):
     FUTURE_TIMESTAMP = "FUTURE_TIMESTAMP"
 
 
+class DataOriginState(str, Enum):
+    """Explicit operational classification distinguishing LIVE, MOCK, STALE, and FAILED."""
+
+    LIVE = "LIVE"
+    MOCK = "MOCK"
+    STALE = "STALE"
+    FAILED = "FAILED"
+
+
+def classify_data_origin(
+    *,
+    is_test_mock: bool | None,
+    observed_at: datetime | None,
+    source_code: str,
+    ttl_map: Mapping[str, int],
+    now: datetime,
+    last_run_status: str | None = None,
+    clock_skew_tolerance_seconds: int = 0,
+) -> DataOriginState:
+    """Classify a listing or ingestion source strictly into LIVE, MOCK, STALE, or FAILED.
+
+    Precedence:
+    1. FAILED: explicit ingestion failure on the latest run.
+    2. MOCK: is_test_mock is True or NULL (fail-closed isolation).
+    3. STALE: fresh TTL policy exceeded, missing, or timestamp in the future.
+    4. LIVE: non-mock record within its configured freshness TTL.
+    """
+    if last_run_status and last_run_status.strip().upper() == "FAILED":
+        return DataOriginState.FAILED
+    if is_test_mock is not False:
+        return DataOriginState.MOCK
+    if observed_at is None:
+        return DataOriginState.STALE
+    freshness, _ = classify_freshness(
+        observed_at=observed_at,
+        source_code=source_code,
+        ttl_map=ttl_map,
+        now=now,
+        clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
+    )
+    if freshness == FreshnessStatus.FRESH:
+        return DataOriginState.LIVE
+    return DataOriginState.STALE
+
+
 def ensure_utc(dt: datetime) -> datetime:
     """Normalize a datetime to timezone-aware UTC."""
     return dt if dt.tzinfo is not None else dt.replace(tzinfo=timezone.utc)

@@ -31,7 +31,10 @@ from app.modules.marketplaces.policies import (
     validate_supported_currency,
 )
 from app.modules.pricing.comparison_service import CrossMarketComparisonService
-from app.modules.rules.models import BuyRule, DryRunOpportunity
+from app.modules.pricing.fx import FxRateQuote
+from app.modules.pricing.fx_contracts import FxLinkPurpose, FxTransactionType
+from app.modules.pricing.models import FxTransactionLink
+from app.modules.rules.models import BuyRule, DryRunOpportunity, SystemControlState
 from app.modules.users.models import User
 from app.modules.wallets.models import SimulatedWallet
 
@@ -44,10 +47,12 @@ OpportunityDecision = Literal[
     "REJECTED_PRICE_LIMIT",
     "REJECTED_DISCOUNT",
     "REJECTED_PROFIT",
+    "REJECTED_ROI",
     "REJECTED_BUDGET",
     "REJECTED_CURRENCY",
     "REJECTED_STALE_DATA",
     "REJECTED_DUPLICATE",
+    "REJECTED_KILL_SWITCH",
     "INSUFFICIENT_DATA",
 ]
 
@@ -180,6 +185,9 @@ class RuleEngineService:
         max_buy_price: Decimal,
         min_discount_pct: Decimal = Decimal("0.00"),
         min_expected_profit: Decimal = Decimal("0"),
+        min_roi_pct: Decimal = Decimal("0.00"),
+        transaction_cost: Decimal = Decimal("0"),
+        conversion_cost: Decimal = Decimal("0"),
         collection: str | None = None,
         model: str | None = None,
         backdrop: str | None = None,
@@ -200,6 +208,8 @@ class RuleEngineService:
             raise ValueError("max_buy_price must be positive.")
         if min_discount_pct < Decimal("0") or min_expected_profit < Decimal("0"):
             raise ValueError("min_discount_pct and min_expected_profit must be non-negative.")
+        if min_roi_pct < Decimal("0") or transaction_cost < Decimal("0") or conversion_cost < Decimal("0"):
+            raise ValueError("min_roi_pct, transaction_cost, and conversion_cost must be non-negative.")
 
         resolved_owner = owner_user_id if owner_user_id is not None else wallet.owner_user_id
         rule = BuyRule(
@@ -214,6 +224,9 @@ class RuleEngineService:
             max_buy_price=max_buy_price,
             min_discount_pct=min_discount_pct,
             min_expected_profit=min_expected_profit,
+            min_roi_pct=min_roi_pct,
+            transaction_cost=transaction_cost,
+            conversion_cost=conversion_cost,
             require_known_fees=require_known_fees,
             allow_mock=allow_mock,
             is_active=True,
@@ -234,6 +247,9 @@ class RuleEngineService:
         max_buy_price: Decimal | None = None,
         min_discount_pct: Decimal | None = None,
         min_expected_profit: Decimal | None = None,
+        min_roi_pct: Decimal | None = None,
+        transaction_cost: Decimal | None = None,
+        conversion_cost: Decimal | None = None,
         require_known_fees: bool | None = None,
         allow_mock: bool | None = None,
         is_active: bool | None = None,
@@ -260,6 +276,18 @@ class RuleEngineService:
             if min_expected_profit < Decimal("0"):
                 raise ValueError("min_expected_profit must be non-negative.")
             rule.min_expected_profit = min_expected_profit
+        if min_roi_pct is not None:
+            if min_roi_pct < Decimal("0"):
+                raise ValueError("min_roi_pct must be non-negative.")
+            rule.min_roi_pct = min_roi_pct
+        if transaction_cost is not None:
+            if transaction_cost < Decimal("0"):
+                raise ValueError("transaction_cost must be non-negative.")
+            rule.transaction_cost = transaction_cost
+        if conversion_cost is not None:
+            if conversion_cost < Decimal("0"):
+                raise ValueError("conversion_cost must be non-negative.")
+            rule.conversion_cost = conversion_cost
         if require_known_fees is not None:
             rule.require_known_fees = require_known_fees
         if allow_mock is not None:
@@ -271,6 +299,94 @@ class RuleEngineService:
             db.commit()
             db.refresh(rule)
         return rule
+
+    def clone_rule(
+        self,
+        db: Session,
+        rule_id: int,
+        *,
+        new_name: str | None = None,
+        actor_user_id: int | None = None,
+        is_admin: bool = True,
+        commit: bool = True,
+    ) -> BuyRule | None:
+        """Clone an existing BuyRule safely with a new ID, inactive state, and zero history."""
+        source = db.get(BuyRule, rule_id)
+        if source is None:
+            return None
+        if not is_admin and actor_user_id is not None and source.owner_user_id != actor_user_id:
+            raise PermissionDeniedError("Cannot clone another user's BuyRule.")
+        cloned_name = (new_name.strip() if new_name and new_name.strip() else f"{source.name} (Copy)")[:128]
+        cloned = BuyRule(
+            owner_user_id=source.owner_user_id,
+            name=cloned_name,
+            wallet_id=source.wallet_id,
+            collection=source.collection,
+            model=source.model,
+            backdrop=source.backdrop,
+            symbol=source.symbol,
+            currency=source.currency,
+            max_buy_price=source.max_buy_price,
+            min_discount_pct=source.min_discount_pct,
+            min_expected_profit=source.min_expected_profit,
+            min_roi_pct=source.min_roi_pct,
+            transaction_cost=source.transaction_cost,
+            conversion_cost=source.conversion_cost,
+            require_known_fees=source.require_known_fees,
+            allow_mock=source.allow_mock,
+            is_active=False,
+        )
+        db.add(cloned)
+        db.flush()
+        if commit:
+            db.commit()
+            db.refresh(cloned)
+        return cloned
+
+    def get_kill_switch_state(
+        self,
+        db: Session,
+        *,
+        for_update: bool = False,
+    ) -> SystemControlState:
+        """Return the singleton Global Kill Switch state row (creating default row if absent)."""
+        stmt = select(SystemControlState).where(SystemControlState.id == 1)
+        if for_update:
+            stmt = stmt.with_for_update().execution_options(populate_existing=True)
+        row = db.scalar(stmt)
+        if row is None:
+            row = SystemControlState(id=1, kill_switch_enabled=False, reason=None)
+            db.add(row)
+            db.flush()
+            if for_update:
+                row = db.scalar(
+                    select(SystemControlState)
+                    .where(SystemControlState.id == 1)
+                    .with_for_update()
+                    .execution_options(populate_existing=True)
+                )
+        return row  # type: ignore[return-value]
+
+    def set_kill_switch(
+        self,
+        db: Session,
+        *,
+        enabled: bool,
+        reason: str | None = None,
+        actor_user_id: int,
+        commit: bool = True,
+    ) -> SystemControlState:
+        """Atomically enable or disable the Global Kill Switch (does not cancel pending records)."""
+        row = self.get_kill_switch_state(db, for_update=True)
+        row.kill_switch_enabled = enabled
+        row.reason = reason.strip() if reason and reason.strip() else None
+        row.updated_by_user_id = actor_user_id
+        row.updated_at = datetime.now(timezone.utc)
+        db.flush()
+        if commit:
+            db.commit()
+            db.refresh(row)
+        return row
 
     def list_rules(
         self,
@@ -297,6 +413,7 @@ class RuleEngineService:
         ttl_map: Mapping[str, int] | None = None,
         clock_skew_tolerance_seconds: int = 0,
         now: datetime | None = None,
+        fx_rate: FxRateQuote | None = None,
         actor_user_id: int | None = None,
         is_admin: bool = True,
         persist: bool = True,
@@ -346,12 +463,16 @@ class RuleEngineService:
         decision: OpportunityDecision
         reasons: list[str] = []
         ref_listing_id: int | None = None
+        fx_snapshot_id: int | None = None
         ref_price: Decimal | None = None
         price_diff: Decimal | None = None
         discount_pct: Decimal | None = None
         known_fees: Decimal | None = listing.fees
         expected_net_profit: Decimal | None = None
         expected_roi_pct: Decimal | None = None
+
+        # 0. Global Kill Switch check locked FOR UPDATE to prevent concurrent bypass
+        control_state = self.get_kill_switch_state(db, for_update=True)
 
         # 1. Duplicate check (previous APPROVED_FOR_DRY_RUN for same rule + listing)
         existing_approved = db.scalar(
@@ -374,7 +495,12 @@ class RuleEngineService:
             clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
         )
 
-        if existing_approved is not None:
+        if control_state.kill_switch_enabled:
+            decision = "REJECTED_KILL_SWITCH"
+            reasons.append(
+                f"Global Kill Switch is active; new opportunities are blocked ({control_state.reason or 'emergency stop'})."
+            )
+        elif existing_approved is not None:
             decision = "REJECTED_DUPLICATE"
             reasons.append("Opportunity already approved in dry-run for this rule and listing.")
         elif (
@@ -408,6 +534,7 @@ class RuleEngineService:
                 ttl_map=effective_ttl,
                 clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
                 now=now_utc,
+                fx_rate=fx_rate,
             )
             if cmp is None or cmp.status != "COMPARABLE" or cmp.reference_listing is None or cmp.reference_price is None:
                 if cmp is not None and cmp.status == "CURRENCY_MISMATCH":
@@ -423,12 +550,19 @@ class RuleEngineService:
                 reasons.append("Known fees are unavailable; profitability is incomplete and cannot be estimated.")
             else:
                 ref_listing_id = cmp.reference_listing.id
+                fx_snapshot_id = cmp.fx_snapshot_id
                 ref_price = cmp.reference_price
                 price_diff = ref_price - listing.price
                 discount_pct = quantize_percent((price_diff / ref_price) * Decimal("100"))
-                total_cost = listing.price + known_fees
+                total_cost = (
+                    listing.price
+                    + known_fees
+                    + (rule.transaction_cost or Decimal("0"))
+                    + (rule.conversion_cost or Decimal("0"))
+                )
                 expected_net_profit = ref_price - total_cost
                 expected_roi_pct = quantize_percent((expected_net_profit / total_cost) * Decimal("100"))
+                min_roi_required = rule.min_roi_pct or Decimal("0.00")
 
                 # 4. Evaluate Rule thresholds & isolated wallet budget
                 if listing.price > rule.max_buy_price:
@@ -445,6 +579,11 @@ class RuleEngineService:
                     decision = "REJECTED_PROFIT"
                     reasons.append(
                         f"Expected net profit {expected_net_profit} is below min_expected_profit {rule.min_expected_profit}."
+                    )
+                elif expected_roi_pct < min_roi_required:
+                    decision = "REJECTED_ROI"
+                    reasons.append(
+                        f"Expected ROI {expected_roi_pct}% is below min_roi_pct {min_roi_required}%."
                     )
                 elif wallet.role != "BUY_WALLET" or not wallet.is_active:
                     decision = "REJECTED_BUDGET"
@@ -489,6 +628,7 @@ class RuleEngineService:
 
         if decision == "APPROVED_FOR_DRY_RUN":
             prior_spent = wallet.spent_dry_run
+            link_stage = False
             try:
                 with db.begin_nested():
                     wallet.spent_dry_run = prior_spent + approved_total_cost
@@ -513,8 +653,22 @@ class RuleEngineService:
                     )
                     db.add(record)
                     db.flush()
+                    if fx_snapshot_id is not None:
+                        link_stage = True
+                        db.add(
+                            FxTransactionLink(
+                                snapshot_id=fx_snapshot_id,
+                                transaction_type=FxTransactionType.DRY_RUN.value,
+                                transaction_id=record.id,
+                                purpose=FxLinkPurpose.COMPARISON.value,
+                                linked_at=now_utc,
+                            )
+                        )
+                        db.flush()
             except IntegrityError:
                 db.refresh(wallet)
+                if link_stage:
+                    raise
                 decision = "REJECTED_DUPLICATE"
                 reasons = ["Opportunity already approved in dry-run for this rule and listing (DB unique constraint)."]
                 record = DryRunOpportunity(

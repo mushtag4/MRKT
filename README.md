@@ -41,8 +41,9 @@ python -m venv .venv
 .\.venv\Scripts\Activate.ps1
 pip install -r requirements.txt
 alembic upgrade head
-uvicorn app.main:app --reload --host 127.0.0.1 --port 8000
+uvicorn app.main:app --reload --host 127.0.0.1 --port 8000 --workers 1
 ```
+> **ملاحظة تشغيلية مهمة:** يجب إبقاء Backend مضبوطًا على **`--workers 1`** حتى يُثبت التشغيل متعدد العمليات (`Multi-Process`) بالكامل.
 
 فحص نقطة الصحة من نافذة PowerShell أخرى:
 ```powershell

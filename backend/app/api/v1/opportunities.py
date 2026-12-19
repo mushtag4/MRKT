@@ -45,6 +45,9 @@ class BuyRuleCreateSchema(BaseModel):
     max_buy_price: Decimal = Field(..., gt=0)
     min_discount_pct: Decimal = Field(default=Decimal("0.00"), ge=0)
     min_expected_profit: Decimal = Field(default=Decimal("0"), ge=0)
+    min_roi_pct: Decimal = Field(default=Decimal("0.00"), ge=0)
+    transaction_cost: Decimal = Field(default=Decimal("0"), ge=0)
+    conversion_cost: Decimal = Field(default=Decimal("0"), ge=0)
     collection: str | None = None
     model: str | None = None
     backdrop: str | None = None
@@ -58,6 +61,9 @@ class BuyRuleUpdateSchema(BaseModel):
     max_buy_price: Decimal | None = Field(default=None, gt=0)
     min_discount_pct: Decimal | None = Field(default=None, ge=0)
     min_expected_profit: Decimal | None = Field(default=None, ge=0)
+    min_roi_pct: Decimal | None = Field(default=None, ge=0)
+    transaction_cost: Decimal | None = Field(default=None, ge=0)
+    conversion_cost: Decimal | None = Field(default=None, ge=0)
     require_known_fees: bool | None = None
     allow_mock: bool | None = None
     is_active: bool | None = None
@@ -76,9 +82,28 @@ class BuyRuleSchema(BaseModel):
     max_buy_price: Decimal
     min_discount_pct: Decimal
     min_expected_profit: Decimal
+    min_roi_pct: Decimal = Decimal("0.00")
+    transaction_cost: Decimal = Decimal("0")
+    conversion_cost: Decimal = Decimal("0")
     require_known_fees: bool
     allow_mock: bool
     is_active: bool
+
+
+class BuyRuleCloneSchema(BaseModel):
+    name: str | None = Field(default=None, max_length=128)
+
+
+class KillSwitchStateSchema(BaseModel):
+    kill_switch_enabled: bool
+    reason: str | None = None
+    updated_by_user_id: int | None = None
+    updated_at: datetime
+
+
+class KillSwitchUpdateSchema(BaseModel):
+    enabled: bool
+    reason: str | None = Field(default=None, max_length=512)
 
 
 class EvaluateRequestSchema(BaseModel):
@@ -205,6 +230,9 @@ def list_rules(
             max_buy_price=r.max_buy_price,
             min_discount_pct=r.min_discount_pct,
             min_expected_profit=r.min_expected_profit,
+            min_roi_pct=r.min_roi_pct,
+            transaction_cost=r.transaction_cost,
+            conversion_cost=r.conversion_cost,
             require_known_fees=r.require_known_fees,
             allow_mock=r.allow_mock,
             is_active=r.is_active,
@@ -231,6 +259,9 @@ def create_rule(
             max_buy_price=payload.max_buy_price,
             min_discount_pct=payload.min_discount_pct,
             min_expected_profit=payload.min_expected_profit,
+            min_roi_pct=payload.min_roi_pct,
+            transaction_cost=payload.transaction_cost,
+            conversion_cost=payload.conversion_cost,
             collection=payload.collection,
             model=payload.model,
             backdrop=payload.backdrop,
@@ -278,6 +309,9 @@ def create_rule(
         max_buy_price=r.max_buy_price,
         min_discount_pct=r.min_discount_pct,
         min_expected_profit=r.min_expected_profit,
+        min_roi_pct=r.min_roi_pct,
+        transaction_cost=r.transaction_cost,
+        conversion_cost=r.conversion_cost,
         require_known_fees=r.require_known_fees,
         allow_mock=r.allow_mock,
         is_active=r.is_active,
@@ -302,6 +336,9 @@ def update_rule(
             max_buy_price=payload.max_buy_price,
             min_discount_pct=payload.min_discount_pct,
             min_expected_profit=payload.min_expected_profit,
+            min_roi_pct=payload.min_roi_pct,
+            transaction_cost=payload.transaction_cost,
+            conversion_cost=payload.conversion_cost,
             require_known_fees=payload.require_known_fees,
             allow_mock=payload.allow_mock,
             is_active=payload.is_active,
@@ -348,9 +385,127 @@ def update_rule(
         max_buy_price=r.max_buy_price,
         min_discount_pct=r.min_discount_pct,
         min_expected_profit=r.min_expected_profit,
+        min_roi_pct=r.min_roi_pct,
+        transaction_cost=r.transaction_cost,
+        conversion_cost=r.conversion_cost,
         require_known_fees=r.require_known_fees,
         allow_mock=r.allow_mock,
         is_active=r.is_active,
+    )
+
+
+@router.post("/rules/{rule_id}/clone", response_model=BuyRuleSchema, status_code=201)
+def clone_rule(
+    rule_id: int,
+    payload: BuyRuleCloneSchema,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
+) -> BuyRuleSchema:
+    """Clone a BuyRule into a new inactive rule with zero history (FR-01)."""
+    is_admin = "ADMIN" in current_user.role_codes
+    try:
+        r = _service.clone_rule(
+            db,
+            rule_id,
+            new_name=payload.name,
+            actor_user_id=current_user.id,
+            is_admin=is_admin,
+            commit=True,
+        )
+    except PermissionDeniedError as exc:
+        AuditService.log_event(
+            db,
+            actor_user_id=current_user.id,
+            action="ACCESS_DENIED_CROSS_OWNER",
+            status="FAILURE",
+            target_type="rule",
+            target_id=str(rule_id),
+            ip_address=get_client_ip(request),
+        )
+        db.commit()
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(exc)) from exc
+    if r is None:
+        raise HTTPException(status_code=404, detail="BuyRule not found.")
+    AuditService.log_event(
+        db,
+        actor_user_id=current_user.id,
+        action="RULE_CLONED",
+        status="SUCCESS",
+        target_type="rule",
+        target_id=str(r.id),
+        ip_address=get_client_ip(request),
+        details={"source_rule_id": rule_id},
+    )
+    db.commit()
+    return BuyRuleSchema(
+        id=r.id,
+        name=r.name,
+        wallet_id=r.wallet_id,
+        wallet_code=r.wallet.code,
+        collection=r.collection,
+        model=r.model,
+        backdrop=r.backdrop,
+        symbol=r.symbol,
+        currency=r.currency,
+        max_buy_price=r.max_buy_price,
+        min_discount_pct=r.min_discount_pct,
+        min_expected_profit=r.min_expected_profit,
+        min_roi_pct=r.min_roi_pct,
+        transaction_cost=r.transaction_cost,
+        conversion_cost=r.conversion_cost,
+        require_known_fees=r.require_known_fees,
+        allow_mock=r.allow_mock,
+        is_active=r.is_active,
+    )
+
+
+@router.get("/kill-switch", response_model=KillSwitchStateSchema)
+def get_kill_switch(
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
+    db: Session = Depends(get_db),
+) -> KillSwitchStateSchema:
+    """Read the Global Kill Switch state (FR-29)."""
+    state = _service.get_kill_switch_state(db)
+    return KillSwitchStateSchema(
+        kill_switch_enabled=state.kill_switch_enabled,
+        reason=state.reason,
+        updated_by_user_id=state.updated_by_user_id,
+        updated_at=state.updated_at,
+    )
+
+
+@router.put("/kill-switch", response_model=KillSwitchStateSchema)
+def update_kill_switch(
+    payload: KillSwitchUpdateSchema,
+    request: Request,
+    admin_user: User = Depends(require_roles("ADMIN")),
+    db: Session = Depends(get_db),
+) -> KillSwitchStateSchema:
+    """Enable or disable the Global Kill Switch (ADMIN only, audit logged)."""
+    state = _service.set_kill_switch(
+        db,
+        enabled=payload.enabled,
+        reason=payload.reason,
+        actor_user_id=admin_user.id,
+        commit=True,
+    )
+    AuditService.log_event(
+        db,
+        actor_user_id=admin_user.id,
+        action="KILL_SWITCH_ENABLED" if payload.enabled else "KILL_SWITCH_DISABLED",
+        status="SUCCESS",
+        target_type="system_control_state",
+        target_id="1",
+        ip_address=get_client_ip(request),
+        details={"enabled": payload.enabled, "reason": payload.reason},
+    )
+    db.commit()
+    return KillSwitchStateSchema(
+        kill_switch_enabled=state.kill_switch_enabled,
+        reason=state.reason,
+        updated_by_user_id=state.updated_by_user_id,
+        updated_at=state.updated_at,
     )
 
 

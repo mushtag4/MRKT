@@ -248,18 +248,38 @@ def test_ingest_many_isolates_source_failure(db_session: Session) -> None:
     service = MarketDataIngestionService()
     service.ensure_default_sources(db_session)
 
+    # Use an isolated MOCK_ONLY test source so live-promoted sources (e.g. telegram_native)
+    # retain strict live-only enforcement without altering test isolation.
+    healthy_source_code = "mock_iso_healthy"
+    if (
+        db_session.scalar(
+            select(MarketDataSource).where(MarketDataSource.code == healthy_source_code)
+        )
+        is None
+    ):
+        db_session.add(
+            MarketDataSource(
+                code=healthy_source_code,
+                name="Isolated Mock Healthy Source",
+                status=SourceStatus.MOCK_ONLY.value,
+                is_read_only=True,
+                is_enabled=False,
+            )
+        )
+        db_session.flush()
+
     t1 = datetime(2026, 12, 17, 12, 0, 0, tzinfo=timezone.utc)
     failing_adapter = _StubMockAdapter("mrkt", error=RuntimeError("Simulated source timeout"))
     healthy_adapter = _StubMockAdapter(
-        "telegram_native",
-        items=[_make_dto("telegram_native", "TG-OK-1", "30.00", t1, is_test_mock=True)],
+        healthy_source_code,
+        items=[_make_dto(healthy_source_code, "TG-OK-1", "30.00", t1, is_test_mock=True)],
     )
 
     runs = service.ingest_many(
         db_session,
         tasks=[
             IngestionTask("mrkt", failing_adapter, "Plush Pepe"),
-            IngestionTask("telegram_native", healthy_adapter, "Plush Pepe"),
+            IngestionTask(healthy_source_code, healthy_adapter, "Plush Pepe"),
         ],
         allow_mock=True,
         commit=False,

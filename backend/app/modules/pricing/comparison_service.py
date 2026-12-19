@@ -23,6 +23,7 @@ from app.modules.marketplaces.policies import (
     quantize_percent,
     validate_mock_inclusion,
 )
+from app.modules.pricing.fx import FxConversionError, FxRateQuote, convert_currency_amount
 
 ComparisonStatus = Literal[
     "COMPARABLE",
@@ -48,6 +49,7 @@ class CrossMarketComparisonResult:
     currency: str
     status: ComparisonStatus
     warnings: list[str] = field(default_factory=list)
+    fx_snapshot_id: int | None = None
 
 
 class CrossMarketComparisonService:
@@ -64,6 +66,7 @@ class CrossMarketComparisonService:
         ttl_map: Mapping[str, int] | None = None,
         clock_skew_tolerance_seconds: int = 0,
         now: datetime | None = None,
+        fx_rate: FxRateQuote | None = None,
     ) -> CrossMarketComparisonResult | None:
         """Compare candidate listing_id against fresh, exact-matched, distinct-source listings."""
         validate_mock_inclusion(include_mock, app_env)
@@ -227,6 +230,43 @@ class CrossMarketComparisonService:
             )
 
         if other_currency_refs:
+            fx_errors: list[str] = []
+            if fx_rate is not None:
+                converted_candidates: list[tuple[Decimal, ListingView]] = []
+                for ref_view in other_currency_refs:
+                    try:
+                        converted_price = convert_currency_amount(
+                            ref_view.price,
+                            from_currency=ref_view.currency,
+                            to_currency=candidate_view.currency,
+                            fx_rate=fx_rate,
+                            now=now_utc,
+                            clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
+                        )
+                        converted_candidates.append((converted_price, ref_view))
+                    except FxConversionError as exc:
+                        fx_errors.append(f"{exc.code}: {exc}")
+                if converted_candidates:
+                    converted_ref_price, best_ref = min(
+                        converted_candidates, key=lambda pair: (pair[0], pair[1].id)
+                    )
+                    price_diff = converted_ref_price - candidate_view.price
+                    discount_pct = quantize_percent(
+                        (price_diff / converted_ref_price) * Decimal("100")
+                    )
+                    return CrossMarketComparisonResult(
+                        candidate_listing=candidate_view,
+                        reference_listing=best_ref,
+                        reference_price=converted_ref_price,
+                        price_diff=price_diff,
+                        discount_pct=discount_pct,
+                        currency=candidate_view.currency,
+                        status="COMPARABLE",
+                        warnings=[
+                            f"FX converted from {best_ref.currency} to {candidate_view.currency} via documented source '{fx_rate.source}'."
+                        ],
+                        fx_snapshot_id=fx_rate.snapshot_id,
+                    )
             return CrossMarketComparisonResult(
                 candidate_listing=candidate_view,
                 reference_listing=None,
@@ -235,7 +275,11 @@ class CrossMarketComparisonService:
                 discount_pct=None,
                 currency=candidate_view.currency,
                 status="CURRENCY_MISMATCH",
-                warnings=["Matching reference listings exist only in other currencies; FX conversion is disabled."],
+                warnings=(
+                    fx_errors
+                    if fx_errors
+                    else ["Matching reference listings exist only in other currencies; documented FX rate is required."]
+                ),
             )
 
         return CrossMarketComparisonResult(

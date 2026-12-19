@@ -13,8 +13,10 @@ from app.modules.listings.models import MarketListing
 from app.modules.marketplaces.models import IngestionRun, MarketDataSource, SourceStatus
 from app.modules.marketplaces.contracts import ListingStatus
 from app.modules.marketplaces.policies import (
+    DataOriginState,
     FreshnessStatus,
     build_mock_filter,
+    classify_data_origin,
     classify_freshness,
     ensure_utc,
     is_complete_gift_identity,
@@ -342,3 +344,40 @@ class MonitoringQueryService:
             page=page,
             page_size=page_size,
         )
+
+    def get_data_origin_summary(
+        self,
+        db: Session,
+        *,
+        ttl_map: Mapping[str, int] | None = None,
+        clock_skew_tolerance_seconds: int = 0,
+        now: datetime | None = None,
+    ) -> dict[str, int]:
+        """Count listings grouped strictly by DataOriginState (LIVE, MOCK, STALE, FAILED)."""
+        now_utc = ensure_utc(now or datetime.now(timezone.utc))
+        effective_ttl = ttl_map or {}
+        counts = {state.value: 0 for state in DataOriginState}
+
+        rows = list(
+            db.scalars(
+                select(MarketListing).options(joinedload(MarketListing.source))
+            ).all()
+        )
+        for row in rows:
+            origin = classify_data_origin(
+                is_test_mock=row.is_test_mock,
+                observed_at=row.observed_at,
+                source_code=row.source.code,
+                ttl_map=effective_ttl,
+                now=now_utc,
+                clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
+            )
+            counts[origin.value] += 1
+
+        failed_runs = list(
+            db.scalars(
+                select(IngestionRun.id).where(IngestionRun.status == "FAILED")
+            ).all()
+        )
+        counts[DataOriginState.FAILED.value] = len(failed_runs)
+        return counts

@@ -20,6 +20,22 @@ _REDACTED_KEYS: frozenset[str] = frozenset(
         "secret",
         "jwt_secret_key",
         "authorization",
+        "api_id",
+        "api_hash",
+        "telegram_api_id",
+        "telegram_api_hash",
+        "session",
+        "session_string",
+        "encrypted_session",
+        "telegram_session_encryption_key",
+        "phone",
+        "phone_number",
+        "phone_code",
+        "password_2fa",
+        "two_fa_password",
+        "private_key",
+        "seed_phrase",
+        "mnemonic",
     }
 )
 

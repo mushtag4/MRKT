@@ -106,7 +106,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
             <label>الحالة</label>
             <select class="select" [(ngModel)]="filterStatus" name="filterStatus">
               <option value="">الكل</option>
-              <option value="SUCCESS">SUCCESS</option>
+              <option value="SUCCEEDED">SUCCEEDED</option>
               <option value="PARTIAL">PARTIAL</option>
               <option value="FAILED">FAILED</option>
               <option value="RUNNING">RUNNING</option>

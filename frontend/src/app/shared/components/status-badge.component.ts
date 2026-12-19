@@ -14,6 +14,10 @@ export class StatusBadgeComponent {
     const v = this.value().toUpperCase();
     if (
       v === 'FRESH' ||
+      v === 'LIVE' ||
+      v === 'RUNNING' ||
+      v === 'CONNECTED' ||
+      v === 'SUCCEEDED' ||
       v === 'ENABLED' ||
       v === 'COMPARABLE' ||
       v === 'SUCCESS' ||
@@ -26,6 +30,11 @@ export class StatusBadgeComponent {
     }
     if (
       v === 'STALE' ||
+      v === 'STARTING' ||
+      v === 'STOPPING' ||
+      v === 'CONNECTING' ||
+      v === 'RECONNECTING' ||
+      v === 'RATE_LIMITED' ||
       v === 'MOCK_ONLY' ||
       v === 'NEEDS_APPROVAL' ||
       v === 'PARTIAL' ||
@@ -40,6 +49,10 @@ export class StatusBadgeComponent {
     }
     if (
       v === 'FAILED' ||
+      v === 'ERROR' ||
+      v === 'AUTH_ERROR' ||
+      v === 'SESSION_EXPIRED' ||
+      v === 'DISCONNECTED_ERROR' ||
       v === 'DISABLED' ||
       v === 'FUTURE_TIMESTAMP' ||
       v === 'CANDIDATE_STALE' ||

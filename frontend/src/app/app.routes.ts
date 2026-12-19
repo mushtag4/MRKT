@@ -50,10 +50,36 @@ export const routes: Routes = [
       import('./features/monitoring/monitoring.component').then((m) => m.MonitoringComponent),
   },
   {
+    path: 'telegram-monitoring',
+    canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
+    loadComponent: () =>
+      import('./features/telegram-monitoring/telegram-monitoring.component').then(
+        (m) => m.TelegramMonitoringComponent,
+      ),
+  },
+  {
     path: 'opportunities',
     canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
     loadComponent: () =>
       import('./features/opportunities/opportunities.component').then((m) => m.OpportunitiesComponent),
+  },
+  {
+    path: 'wallets',
+    canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR'])],
+    loadComponent: () =>
+      import('./features/wallets/wallets.component').then((m) => m.WalletsComponent),
+  },
+  {
+    path: 'fx',
+    canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
+    loadComponent: () =>
+      import('./features/fx/fx.component').then((m) => m.FxComponent),
+  },
+  {
+    path: 'kill-switch',
+    canActivate: [authGuard, roleGuard(['ADMIN', 'OPERATOR', 'ANALYST'])],
+    loadComponent: () =>
+      import('./features/kill-switch/kill-switch.component').then((m) => m.KillSwitchComponent),
   },
   {
     path: 'settings',

@@ -17,7 +17,8 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
     return next(req);
   }
 
-  const isAuthBypass = AUTH_SKIP_PATHS.some((p) => req.url.includes(p));
+  const apiPath = req.url.slice(apiBase.length).split('?')[0];
+  const isAuthBypass = AUTH_SKIP_PATHS.includes(apiPath);
   const token = auth.getAccessToken();
 
   let outReq = req.clone({ withCredentials: true });

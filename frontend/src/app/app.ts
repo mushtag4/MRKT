@@ -46,6 +46,30 @@ export class App implements OnInit {
       short: 'MN',
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
+    {
+      path: '/telegram-monitoring',
+      label: 'مراقبة سوق Telegram',
+      short: 'TG',
+      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
+    },
+    {
+      path: '/wallets',
+      label: 'محافظ TON',
+      short: 'TW',
+      allowedRoles: ['ADMIN', 'OPERATOR'],
+    },
+    {
+      path: '/fx',
+      label: 'أسعار الصرف (FX)',
+      short: 'FX',
+      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
+    },
+    {
+      path: '/kill-switch',
+      label: 'إيقاف الطوارئ',
+      short: 'KS',
+      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
+    },
     { path: '/settings', label: 'الإعدادات', short: 'ST' },
   ];
 
