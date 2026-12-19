@@ -10,8 +10,8 @@
 
 | Requirement ID | Required Function | Current Status | Evidence | Gap | Priority |
 |---|---|---|---|---|---|
-| `FR-01` | إدارة قواعد الاقتناص (إنشاء/تعديل/إيقاف/استنساخ) | `PARTIAL` | `opportunities.py` (`POST`, `PATCH`, `POST /clone`), `rules/engine.py` | شاشة `/opportunities` لا تدعم التعديل أو الإيقاف أو الاستنساخ بعد (إنشاء فقط) | `P1` |
-| `FR-02` | اختيار Collection/Model/Backdrop/Symbol/رقم الهدية | `PARTIAL` | `BuyRule` (`collection/model/backdrop/symbol`) | ينقصه **`gift_number`** في Backend، والواجهة تعرض `collection` فقط | `P1` |
+| `FR-01` | إدارة قواعد الاقتناص (إنشاء/تعديل/إيقاف/استنساخ) | `PARTIAL` (`SCOPE_ALIGNED` لـ V1) | `opportunities.py` (`POST`, `PATCH`, `POST /clone`), `rules/engine.py`, `OpportunitiesComponent` بدون محافظ افتراضية | واجهة `/opportunities` تدعم الإنشاء والتقييم وعرض القواعد، ولا تزال أزرار التعديل/الاستنساخ على API فقط | `P1` |
+| `FR-02` | اختيار Collection/Model/Backdrop/Symbol/رقم الهدية | `PARTIAL` | `BuyRule` (`collection/model/backdrop/symbol`) + حقول إدخالها في `OpportunitiesComponent` | ينقصه **`gift_number`** في جدول `buy_rules` (ينتظر موافقة Migration) | `P1` |
 | `FR-03` | الاقتصار على الهدايا القابلة للتداول | `PARTIAL` | `marketplaces/contracts.py` (`resale_listing`) | غير مرتبط بأي سوق حقيقي بعد (بيانات Mock فقط) | `P1` |
 | `FR-04` | تحديد سوق الشراء | `NOT IMPLEMENTED` | `BuyRule` لا يحتوي `buy_market` | يجب إضافة `buy_market` إلى النموذج وAPI وUI ومحرك القواعد | `P0` |
 | `FR-05` | تحديد أسواق المقارنة (مع كون Portals قراءة فقط) | `NOT IMPLEMENTED` | `BuyRule` لا يحتوي `reference_markets` | لا اختيار لمصادر المقارنة داخل القاعدة؛ ولا توجد مصادر حية | `P1` |
@@ -25,7 +25,7 @@
 | `FR-13` | هامش الربح الصافي (`Min ROI %`) بعد الرسوم والتكاليف | `PARTIAL` | `rules/engine.py` (`min_roi_pct`, `transaction_cost`, `conversion_cost`) | غير معروض في شاشة `/opportunities` ولم يُختبر على شراء حقيقي | `P1` |
 | `FR-14` | إظهار مصدر السعر المرجعي واستبعاد العرض المرشح | `PARTIAL` | `comparison_service.py`, `DryRunOpportunity.reference_listing_id` | يعمل في Dry-run فقط (بيانات Mock) | `P1` |
 | `FR-15` | حماية من تلاعب/قدم/نقص السعر المرجعي | `PARTIAL` | `rules/engine.py` (`REJECTED_STALE_DATA`, `INSUFFICIENT_DATA`) | لا يوجد كشف قفزات سعرية إحصائية (`outlier` — `T-06`) | `P1` |
-| `FR-16` | تسجيل العملة الأصلية وتحويل `GRAM/Stars/TON` بسعر صرف موثق | `PARTIAL` (`DISCONNECTED`) | `pricing/fx.py` | `/pricing/compare` و`/opportunities/evaluate` **لا يمرران `fx_rate`**! نظام `Phase 12` انحرف إلى `YER` | `P0` |
+| `FR-16` | تسجيل العملة الأصلية وتحويل `GRAM/Stars/TON` بسعر صرف موثق لمقارنة الأسعار فقط | `PARTIAL` (`SCOPE_ALIGNED`) | `pricing/fx.py` المفصول تماماً عن `fx_contracts.py` ومسارات `/fx/*` المعطلة | نظام `YER` وواجهة `/fx` أُخرجا من التشغيل الفعلي في V1؛ وتمرير `fx_rate` حيّ لـ `/pricing/compare` ينتظر مزوداً موثقاً للعملات الثلاث | `P0` |
 | `FR-17` | دعم 5 حسابات Telegram مستقلة | `NOT IMPLEMENTED` | `modules/accounts/` (`1` سطر) | لا يوجد `TelegramAccount` أو جلسات أو رصيد أو ميزانية مستقلة | `P0` |
 | `FR-18` | ربط حسابات Telegram عبر QR Login | `NOT IMPLEMENTED` | `modules/accounts/` (`1` سطر) | غير منفذ | `P0` |
 | `FR-19` | عزل ومنع تجاوز ميزانية الحساب/المحفظة | `MOCK` (Dry-run) | `SimulatedWallet` + `FOR UPDATE` | لا توجد ميزانيات حقيقية لـ 5 حسابات ولا خزينة | `P0` |
@@ -88,9 +88,9 @@
 
 | بند | الحالة الفعلية | التقييم | الإجراء الموصى به |
 |---|---|---|---|
-| **نظام `YER` (`SANA_A`/`ADEN`/`OLD_NOTES`/`NEW_NOTES`)** (`Phases 11–12`, `P13-01`) | `REAL` (معزول عن الهدايا) | غير مبرر للهدف الأساسي في V1 | تجميد العمل عليه حتى إثبات أول سوق هدايا حقيقي |
-| **بنية `TON Connect` + `Redis Lua RL` المتضخمة** (`Phase 08`) | `PARTIAL` / `UNVERIFIED` (Live) | متضخمة مقارنة بـ POC | تجميد أي توسع إضافي فيها |
-| **`GiftSniperAdapter`** (`adapters/giftsniper.py`) | `PLACEHOLDER` / `BLOCKED` | خارج نطاق V1 (`DOC-01`) | إبقاءه معطلًا أو أرشفته بقرار المالك |
+| **نظام `YER` (`SANA_A`/`ADEN`/`OLD_NOTES`/`NEW_NOTES`)** (`Phases 11–12`, `P13-01`) | `REMOVED_FROM_OPERATIONAL_V1` | فُصل `fx_router` من `api_v1_router`، وحُذفت واجهة وخدمات `/fx` في `scope-alignment-cleanup` | بقاء الجداول التاريخية معزولة دون حذف بانتظار موافقة DB المستقلة |
+| **بنية `TON Connect` + المحافظ الداخلية / `TREASURY` Keeper** (`Phase 08`, `SimulatedWallet`) | `REMOVED_FROM_OPERATIONAL_V1` | فُصل `ton_wallets_router` ومسارات `/opportunities/wallets` وحُذفت واجهتا `/wallets` و`TREASURY`، واستُبدل ربط `BuyRule` داخلياً بمِرساة التوافق دون أرصدة افتراضية | إزالة FK `wallet_id` وجداولها في DB تنتظر موافقة Migration |
+| **`GiftSniperAdapter`** (`adapters/giftsniper.py`) | `PLACEHOLDER` / `BLOCKED` | خارج نطاق V1 (`DOC-01`) | إبقاءه معطلاً أو أرشفته بقرار المالك |
 
 ---
 
@@ -100,4 +100,5 @@
 |---|---|---|
 | **Phase 1 — POC البنية والتشفير** | `READY_FOR_LIVE_PROBE` | اجتياز `--check` واختبارات التشفير وMTProto |
 | **Phase 1.2 — أول جلب حي + معالجة العزل وTTL** | `LIVE_FETCH_SUCCESS` | `PlushPepe-1885` (`14000 TON`) + `TTL=120s` + عزل اختبارات PostgreSQL |
-| **Phase 1.3 — الشريحة الكاملة لمراقبة سوق Telegram (بعد معالجة `MEDIUM-01/02` وإغلاق الانحدار)** | **`READY_FOR_FINAL_ACCEPTANCE`** | [PHASE_01_3_REMEDIATION_REPORT.md](file:///d:/MRKT/PHASE_01_3_REMEDIATION_REPORT.md)، [PHASE_01_3_REMEDIATION_TESTS.md](file:///d:/MRKT/PHASE_01_3_REMEDIATION_TESTS.md)، [PHASE_01_3_DATABASE_SAFETY_AUDIT.md](file:///d:/MRKT/PHASE_01_3_DATABASE_SAFETY_AUDIT.md) *(بانتظار قرار القبول النهائي من صاحب المشروع)* |
+| **Phase 1.3 — الشريحة الكاملة لمراقبة سوق Telegram (بعد معالجة `MEDIUM-01/02` وإغلاق الانحدار)** | **`READY_FOR_FINAL_ACCEPTANCE`** | [PHASE_01_3_REMEDIATION_REPORT.md](file:///d:/MRKT/PHASE_01_3_REMEDIATION_REPORT.md)، [PHASE_01_3_REMEDIATION_TESTS.md](file:///d:/MRKT/PHASE_01_3_REMEDIATION_TESTS.md)، [PHASE_01_3_DATABASE_SAFETY_AUDIT.md](file:///d:/MRKT/PHASE_01_3_DATABASE_SAFETY_AUDIT.md) *(محفوظة على `phase-01-telegram-native-poc` @ `d40b384`)* |
+| **توحيد نطاق MRKT V1 وتنظيف الوثائق (`scope-alignment-cleanup`)** | **`SCOPE_CLEANUP_COMPLETE`** | [SCOPE_CLEANUP_FINAL_REVIEW.md](file:///d:/MRKT/SCOPE_CLEANUP_FINAL_REVIEW.md)، [SCOPE_ANCHOR_WALLET_AUDIT.md](file:///d:/MRKT/SCOPE_ANCHOR_WALLET_AUDIT.md)، [DOCUMENTATION_CLEANUP_REPORT.md](file:///d:/MRKT/DOCUMENTATION_CLEANUP_REPORT.md) *(حُذفت 40 وثيقة خارجة عن النطاق مع 0 روابط مكسورة؛ بانتظار موافقتك قبل Commit/Push أو Phase 1.4/Migration)* |

@@ -16,7 +16,6 @@ import {
   PaginatedOpportunities,
   PriceHistoryQueryParams,
   PriceHistoryResponse,
-  SimulatedWalletItem,
   SourceStatusItem,
 } from '../models/market.models';
 import {
@@ -31,25 +30,6 @@ import {
   TelegramMonitorStartRequest,
   TelegramMonitorStatus,
 } from '../models/telegram-monitoring.models';
-import {
-  FxActiveRateQuery,
-  FxProviderHealthListResponse,
-  FxSnapshotItem,
-  FxSnapshotListResponse,
-  FxSnapshotsFilter,
-  FxTransactionLinkListResponse,
-  FxTransactionType,
-  RejectMarketRateRequest,
-  SubmitMarketRateRequest,
-} from '../models/fx.models';
-import {
-  LinkedTonWalletItem,
-  LinkedTonWalletListResponse,
-  TonChallengeRequest,
-  TonChallengeResponse,
-  TonVerifyRequest,
-  TonWalletBalanceResponse,
-} from '../models/ton-wallet.models';
 import { PreferencesService } from './preferences.service';
 
 export interface ApiErrorInfo {
@@ -176,24 +156,6 @@ export class MrktApiService {
       .pipe(catchError((err) => this.handleError(err)));
   }
 
-  getWallets(): Observable<SimulatedWalletItem[]> {
-    return this.http
-      .get<SimulatedWalletItem[]>(`${this.baseUrl}/opportunities/wallets`)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  createWallet(payload: {
-    code: string;
-    name: string;
-    role: string;
-    currency: string;
-    max_budget: string;
-  }): Observable<SimulatedWalletItem> {
-    return this.http
-      .post<SimulatedWalletItem>(`${this.baseUrl}/opportunities/wallets`, payload)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
   getBuyRules(): Observable<BuyRuleItem[]> {
     return this.http
       .get<BuyRuleItem[]>(`${this.baseUrl}/opportunities/rules`)
@@ -202,12 +164,16 @@ export class MrktApiService {
 
   createBuyRule(payload: {
     name: string;
-    wallet_id: number;
     currency: string;
     max_buy_price: string;
     min_discount_pct: string;
     min_expected_profit: string;
+    min_roi_pct?: string;
+    transaction_cost?: string;
     collection?: string | null;
+    model?: string | null;
+    backdrop?: string | null;
+    symbol?: string | null;
     require_known_fees: boolean;
     allow_mock: boolean;
   }): Observable<BuyRuleItem> {
@@ -241,115 +207,6 @@ export class MrktApiService {
     if (filters.page_size) params = params.set('page_size', String(filters.page_size));
     return this.http
       .get<PaginatedOpportunities>(`${this.baseUrl}/opportunities`, { params })
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  createTonChallenge(payload: TonChallengeRequest): Observable<TonChallengeResponse> {
-    return this.http
-      .post<TonChallengeResponse>(`${this.baseUrl}/wallets/ton/challenge`, payload)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  verifyTonWallet(payload: TonVerifyRequest): Observable<LinkedTonWalletItem> {
-    return this.http
-      .post<LinkedTonWalletItem>(`${this.baseUrl}/wallets/ton/verify`, payload)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  listTonWallets(options?: {
-    include_inactive?: boolean;
-    user_id?: number;
-  }): Observable<LinkedTonWalletListResponse> {
-    let params = new HttpParams();
-    if (options?.include_inactive !== undefined) {
-      params = params.set('include_inactive', String(options.include_inactive));
-    }
-    if (options?.user_id !== undefined) {
-      params = params.set('user_id', String(options.user_id));
-    }
-    return this.http
-      .get<LinkedTonWalletListResponse>(`${this.baseUrl}/wallets/ton/`, { params })
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  unlinkTonWallet(walletId: number): Observable<LinkedTonWalletItem> {
-    return this.http
-      .delete<LinkedTonWalletItem>(`${this.baseUrl}/wallets/ton/${walletId}`)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  getTonWalletBalance(walletId: number): Observable<TonWalletBalanceResponse> {
-    return this.http
-      .get<TonWalletBalanceResponse>(`${this.baseUrl}/wallets/ton/${walletId}/balance`)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  submitFxMarketRate(payload: SubmitMarketRateRequest): Observable<FxSnapshotItem> {
-    return this.http
-      .post<FxSnapshotItem>(`${this.baseUrl}/fx/market-rates`, payload)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  approveFxMarketRate(snapshotId: number): Observable<FxSnapshotItem> {
-    return this.http
-      .post<FxSnapshotItem>(`${this.baseUrl}/fx/market-rates/${snapshotId}/approve`, {})
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  rejectFxMarketRate(
-    snapshotId: number,
-    payload: RejectMarketRateRequest,
-  ): Observable<FxSnapshotItem> {
-    return this.http
-      .post<FxSnapshotItem>(`${this.baseUrl}/fx/market-rates/${snapshotId}/reject`, payload)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  getActiveFxRate(query: FxActiveRateQuery): Observable<FxSnapshotItem> {
-    let params = new HttpParams()
-      .set('rate_type', query.rate_type)
-      .set('base', query.base.trim().toUpperCase())
-      .set('quote', query.quote.trim().toUpperCase());
-    if (query.region) {
-      params = params.set('region', query.region);
-    }
-    if (query.currency_variant) {
-      params = params.set('currency_variant', query.currency_variant);
-    }
-    if (query.max_age_seconds !== undefined && query.max_age_seconds !== null) {
-      params = params.set('max_age_seconds', String(query.max_age_seconds));
-    }
-    return this.http
-      .get<FxSnapshotItem>(`${this.baseUrl}/fx/rates/active`, { params })
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  getFxSnapshots(filter: FxSnapshotsFilter = {}): Observable<FxSnapshotListResponse> {
-    let params = new HttpParams();
-    if (filter.rate_type) params = params.set('rate_type', filter.rate_type);
-    if (filter.base) params = params.set('base', filter.base.trim().toUpperCase());
-    if (filter.quote) params = params.set('quote', filter.quote.trim().toUpperCase());
-    if (filter.region) params = params.set('region', filter.region);
-    if (filter.currency_variant) params = params.set('currency_variant', filter.currency_variant);
-    if (filter.status) params = params.set('status', filter.status);
-    if (filter.limit !== undefined) params = params.set('limit', String(filter.limit));
-    return this.http
-      .get<FxSnapshotListResponse>(`${this.baseUrl}/fx/snapshots`, { params })
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  getFxTransactionLinks(
-    txType: FxTransactionType,
-    txRef: number,
-  ): Observable<FxTransactionLinkListResponse> {
-    return this.http
-      .get<FxTransactionLinkListResponse>(`${this.baseUrl}/fx/transactions/${txType}/${txRef}`)
-      .pipe(catchError((err) => this.handleError(err)));
-  }
-
-  getFxProvidersHealth(): Observable<FxProviderHealthListResponse> {
-    return this.http
-      .get<FxProviderHealthListResponse>(`${this.baseUrl}/fx/providers/health`)
       .pipe(catchError((err) => this.handleError(err)));
   }
 

@@ -1,4 +1,4 @@
-"""REST API endpoints for Buy Rules, Simulated Wallets, and Dry-run Opportunities."""
+"""REST API endpoints for Buy Rules, Kill Switch, and Opportunity Evaluations (V1 Aligned)."""
 
 from datetime import datetime
 from decimal import Decimal
@@ -11,36 +11,16 @@ from app.core.config import get_settings
 from app.core.database import get_db
 from app.modules.auth.audit import AuditService
 from app.modules.auth.dependencies import get_client_ip, require_roles
-from app.modules.rules.engine import PermissionDeniedError, RuleEngineService
+from app.modules.rules.engine import PermissionDeniedError, RuleEngineService, is_v1_anchor_wallet
 from app.modules.users.models import User
 
 router = APIRouter(prefix="/opportunities", tags=["opportunities"])
 _service = RuleEngineService()
 
 
-class WalletCreateSchema(BaseModel):
-    code: str = Field(..., min_length=1, max_length=64)
-    name: str = Field(..., min_length=1, max_length=128)
-    role: str = Field(default="BUY_WALLET")
-    currency: str = Field(default="TON")
-    max_budget: Decimal = Field(..., ge=0)
-
-
-class WalletSchema(BaseModel):
-    id: int
-    code: str
-    name: str
-    role: str
-    currency: str
-    max_budget: Decimal
-    spent_dry_run: Decimal
-    remaining_budget: Decimal
-    is_active: bool
-
-
 class BuyRuleCreateSchema(BaseModel):
     name: str = Field(..., min_length=1, max_length=128)
-    wallet_id: int = Field(..., ge=1)
+    wallet_id: int | None = Field(default=None, ge=1)
     currency: str = Field(default="TON")
     max_buy_price: Decimal = Field(..., gt=0)
     min_discount_pct: Decimal = Field(default=Decimal("0.00"), ge=0)
@@ -142,73 +122,6 @@ class PaginatedOpportunitiesSchema(BaseModel):
     page_size: int
 
 
-@router.get("/wallets", response_model=list[WalletSchema])
-def list_wallets(
-    current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
-    db: Session = Depends(get_db),
-) -> list[WalletSchema]:
-    """List simulated buy wallets and treasury budgets scoped by ownership."""
-    is_admin = "ADMIN" in current_user.role_codes
-    return [
-        WalletSchema(
-            id=w.id,
-            code=w.code,
-            name=w.name,
-            role=w.role,
-            currency=w.currency,
-            max_budget=w.max_budget,
-            spent_dry_run=w.spent_dry_run,
-            remaining_budget=w.remaining_budget,
-            is_active=w.is_active,
-        )
-        for w in _service.list_wallets(db, owner_user_id=current_user.id, is_admin=is_admin)
-    ]
-
-
-@router.post("/wallets", response_model=WalletSchema, status_code=201)
-def create_wallet(
-    payload: WalletCreateSchema,
-    request: Request,
-    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
-    db: Session = Depends(get_db),
-) -> WalletSchema:
-    """Create a simulated buy wallet or treasury budget owned by current_user."""
-    try:
-        w = _service.create_wallet(
-            db,
-            code=payload.code,
-            name=payload.name,
-            role=payload.role,
-            currency=payload.currency,
-            max_budget=payload.max_budget,
-            owner_user_id=current_user.id,
-            commit=True,
-        )
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
-    AuditService.log_event(
-        db,
-        actor_user_id=current_user.id,
-        action="WALLET_CREATED",
-        status="SUCCESS",
-        target_type="wallet",
-        target_id=str(w.id),
-        ip_address=get_client_ip(request),
-    )
-    db.commit()
-    return WalletSchema(
-        id=w.id,
-        code=w.code,
-        name=w.name,
-        role=w.role,
-        currency=w.currency,
-        max_budget=w.max_budget,
-        spent_dry_run=w.spent_dry_run,
-        remaining_budget=w.remaining_budget,
-        is_active=w.is_active,
-    )
-
-
 @router.get("/rules", response_model=list[BuyRuleSchema])
 def list_rules(
     current_user: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
@@ -221,7 +134,7 @@ def list_rules(
             id=r.id,
             name=r.name,
             wallet_id=r.wallet_id,
-            wallet_code=r.wallet.code,
+            wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
             collection=r.collection,
             model=r.model,
             backdrop=r.backdrop,
@@ -278,8 +191,8 @@ def create_rule(
             actor_user_id=current_user.id,
             action="ACCESS_DENIED_CROSS_OWNER",
             status="FAILURE",
-            target_type="wallet",
-            target_id=str(payload.wallet_id),
+            target_type="rule",
+            target_id=str(payload.wallet_id or "v1_anchor"),
             ip_address=get_client_ip(request),
         )
         db.commit()
@@ -300,7 +213,7 @@ def create_rule(
         id=r.id,
         name=r.name,
         wallet_id=r.wallet_id,
-        wallet_code=r.wallet.code,
+        wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
         collection=r.collection,
         model=r.model,
         backdrop=r.backdrop,
@@ -376,7 +289,7 @@ def update_rule(
         id=r.id,
         name=r.name,
         wallet_id=r.wallet_id,
-        wallet_code=r.wallet.code,
+        wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
         collection=r.collection,
         model=r.model,
         backdrop=r.backdrop,
@@ -442,7 +355,7 @@ def clone_rule(
         id=r.id,
         name=r.name,
         wallet_id=r.wallet_id,
-        wallet_code=r.wallet.code,
+        wallet_code="V1_ACCOUNT_ALLOCATION" if is_v1_anchor_wallet(r.wallet) else r.wallet.code,
         collection=r.collection,
         model=r.model,
         backdrop=r.backdrop,

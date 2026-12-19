@@ -1,21 +1,15 @@
-"""Documented, source-attributed FX conversion helper (FR-16).
+"""Documented, source-attributed currency conversion helper for gift markets (FR-16).
 
-No hardcoded or synthetic exchange rates are ever permitted as real data.
-Cross-currency comparison succeeds ONLY when a fresh, positive, source-attributed
-FxRateQuote is explicitly supplied.
+Standalone gift cross-currency helper (TON / STARS / GRAM) decoupled from user-facing
+fiat FX management. No hardcoded or synthetic exchange rates are ever permitted.
 """
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from decimal import Decimal, ROUND_HALF_UP
+from typing import Any
 
-from app.modules.marketplaces.policies import ensure_utc
-from app.modules.pricing.fx_contracts import (
-    FxCurrencyVariant,
-    FxRateType,
-    FxRegion,
-    normalize_fx_currency,
-)
+from app.modules.marketplaces.policies import ensure_utc, validate_supported_currency
 
 AMOUNT_QUANT = Decimal("0.000000001")
 
@@ -30,7 +24,7 @@ class FxConversionError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class FxRateQuote:
-    """Explicit, source-attributed exchange rate quote (backward-compatible with Phase 09)."""
+    """Explicit, source-attributed exchange rate quote for cross-market gift comparison."""
 
     base_currency: str
     quote_currency: str
@@ -38,9 +32,9 @@ class FxRateQuote:
     source: str
     observed_at: datetime
     max_age_seconds: int = 300
-    rate_type: FxRateType | None = None
-    region: FxRegion | None = None
-    currency_variant: FxCurrencyVariant | None = None
+    rate_type: Any | None = None
+    region: Any | None = None
+    currency_variant: Any | None = None
     quoted_at: datetime | None = None
     fetched_at: datetime | None = None
     effective_from: datetime | None = None
@@ -59,8 +53,8 @@ def convert_currency_amount(
     clock_skew_tolerance_seconds: int = 0,
 ) -> Decimal:
     """Convert `amount` using a verified, fresh FxRateQuote or raise FxConversionError."""
-    src = normalize_fx_currency(from_currency)
-    dst = normalize_fx_currency(to_currency)
+    src = validate_supported_currency(from_currency)
+    dst = validate_supported_currency(to_currency)
 
     if src == dst:
         return amount
@@ -71,8 +65,8 @@ def convert_currency_amount(
             f"No documented exchange rate supplied for {src}->{dst}; conversion refused.",
         )
 
-    base = normalize_fx_currency(fx_rate.base_currency)
-    quote = normalize_fx_currency(fx_rate.quote_currency)
+    base = validate_supported_currency(fx_rate.base_currency)
+    quote = validate_supported_currency(fx_rate.quote_currency)
 
     if not isinstance(fx_rate.source, str) or not fx_rate.source.strip():
         raise FxConversionError(

@@ -275,25 +275,14 @@ def test_phase_06_api_and_phase_05_dry_run_cycle(
     db_session.add(api_owner)
     db_session.flush()
 
-    # Create wallet + rule via API
-    w_resp = api_client.post(
-        "/api/v1/opportunities/wallets",
-        json={
-            "code": "sim_buy_1",
-            "name": "Simulation Buy Wallet",
-            "role": "BUY_WALLET",
-            "currency": "TON",
-            "max_budget": "200.00",
-        },
-    )
-    assert w_resp.status_code == 201
-    wallet_id = w_resp.json()["id"]
+    # Out-of-scope wallet endpoint is removed from operational API; BuyRule creates directly without wallet_id
+    w_resp = api_client.get("/api/v1/opportunities/wallets")
+    assert w_resp.status_code == 404
 
     r_resp = api_client.post(
         "/api/v1/opportunities/rules",
         json={
             "name": "Sim Pepe Rule",
-            "wallet_id": wallet_id,
             "currency": "TON",
             "max_buy_price": "90.00",
             "min_discount_pct": "10.00",

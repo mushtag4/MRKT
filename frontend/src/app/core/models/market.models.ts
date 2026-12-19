@@ -232,23 +232,13 @@ export type OpportunityDecision =
   | 'REJECTED_PRICE_LIMIT'
   | 'REJECTED_DISCOUNT'
   | 'REJECTED_PROFIT'
+  | 'REJECTED_ROI'
   | 'REJECTED_BUDGET'
   | 'REJECTED_CURRENCY'
   | 'REJECTED_STALE_DATA'
   | 'REJECTED_DUPLICATE'
+  | 'REJECTED_KILL_SWITCH'
   | 'INSUFFICIENT_DATA';
-
-export interface SimulatedWalletItem {
-  id: number;
-  code: string;
-  name: string;
-  role: string;
-  currency: string;
-  max_budget: string;
-  spent_dry_run: string;
-  remaining_budget: string;
-  is_active: boolean;
-}
 
 export interface BuyRuleItem {
   id: number;
@@ -263,6 +253,9 @@ export interface BuyRuleItem {
   max_buy_price: string;
   min_discount_pct: string;
   min_expected_profit: string;
+  min_roi_pct: string;
+  transaction_cost: string;
+  conversion_cost: string;
   require_known_fees: boolean;
   allow_mock: boolean;
   is_active: boolean;

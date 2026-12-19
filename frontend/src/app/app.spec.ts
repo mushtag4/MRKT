@@ -77,6 +77,8 @@ describe('MRKT Phase 04 Frontend', () => {
     expect(compiled.textContent).toContain('MRKT');
     expect(compiled.textContent).toContain('Backend متصل');
     expect(compiled.textContent).toContain('mrkt_admin');
+    expect(compiled.textContent).not.toContain('محافظ TON');
+    expect(compiled.textContent).not.toContain('أسعار الصرف (FX)');
   });
 
   it('MrktApiService calls all Phase 03.3 endpoints with expected parameters', () => {
@@ -218,7 +220,6 @@ describe('MRKT Phase 04 Frontend', () => {
     // Opportunities
     const opp = TestBed.createComponent(OpportunitiesComponent);
     opp.detectChanges();
-    httpMock.expectOne((r) => r.url.endsWith('/opportunities/wallets')).flush([]);
     httpMock.expectOne((r) => r.url.endsWith('/opportunities/rules')).flush([]);
     httpMock
       .expectOne((r) => r.url.endsWith('/listings'))

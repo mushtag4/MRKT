@@ -1,4 +1,6 @@
-# MRKT — Project Roadmap and Current State
+# MRKT — Project Roadmap and Current State *(Historical Phase 08 Snapshot)*
+
+> **تنبيه مرجعي (`2026-12-20`):** هذه الوثيقة لقطة تاريخية لمرحلة Phase 08 فقط. أُزيلت وظائف `Keeper / TON Connect` و`Treasury / Buy Keeper` و`YER FX` من نطاق V1 التشغيلي؛ المرجع المعتمد للوضع الحالي هو [PROJECT_IMPLEMENTATION_STATUS.md](file:///d:/MRKT/PROJECT_IMPLEMENTATION_STATUS.md) و[SCOPE_ALIGNMENT_IMPLEMENTATION_REPORT.md](file:///d:/MRKT/SCOPE_ALIGNMENT_IMPLEMENTATION_REPORT.md).
 
 **Project:** MRKT — Telegram Gift Sniping & Cross-Market Intelligence Platform  
 **Repository Root:** `D:\MRKT`  

@@ -32,7 +32,6 @@ from app.modules.marketplaces.policies import (
 )
 from app.modules.pricing.comparison_service import CrossMarketComparisonService
 from app.modules.pricing.fx import FxRateQuote
-from app.modules.pricing.fx_contracts import FxLinkPurpose, FxTransactionType
 from app.modules.pricing.models import FxTransactionLink
 from app.modules.rules.models import BuyRule, DryRunOpportunity, SystemControlState
 from app.modules.users.models import User
@@ -83,11 +82,20 @@ class DryRunOpportunityView:
     evaluated_at: datetime
 
 
+V1_RULE_ANCHOR_PREFIX = "__v1_rule_anchor_"
+
+
+def is_v1_anchor_wallet(wallet: SimulatedWallet) -> bool:
+    """Return True when wallet row exists purely as a DB FK compatibility anchor for BuyRule."""
+    return wallet.code.startswith(V1_RULE_ANCHOR_PREFIX)
+
+
 def _to_opportunity_view(
     row: DryRunOpportunity,
     rule_name: str,
     wallet: SimulatedWallet,
 ) -> DryRunOpportunityView:
+    anchor = is_v1_anchor_wallet(wallet)
     return DryRunOpportunityView(
         id=row.id,
         rule_id=row.rule_id,
@@ -95,8 +103,8 @@ def _to_opportunity_view(
         listing_id=row.listing_id,
         reference_listing_id=row.reference_listing_id,
         wallet_id=row.wallet_id,
-        wallet_code=wallet.code,
-        wallet_remaining_budget=wallet.remaining_budget,
+        wallet_code="V1_ACCOUNT_ALLOCATION" if anchor else wallet.code,
+        wallet_remaining_budget=Decimal("0") if anchor else wallet.remaining_budget,
         decision=row.decision,  # type: ignore[arg-type]
         currency=row.currency,
         candidate_price=row.candidate_price,
@@ -175,12 +183,45 @@ class RuleEngineService:
             stmt = stmt.where(SimulatedWallet.owner_user_id == owner_user_id)
         return list(db.scalars(stmt.order_by(SimulatedWallet.id.asc())).all())
 
+    def _resolve_or_create_scope_anchor_wallet(
+        self,
+        db: Session,
+        *,
+        owner_user_id: int | None,
+        currency: str,
+    ) -> SimulatedWallet:
+        """Resolve an internal non-operational FK anchor row so BuyRule works without virtual wallets.
+
+        Preserves existing `buy_rules.wallet_id -> simulated_wallets.id` FK without DB migrations.
+        """
+        resolved_owner = self._resolve_owner_user_id(db, owner_user_id)
+        normalized_currency = validate_supported_currency(currency)
+        anchor_code = f"{V1_RULE_ANCHOR_PREFIX}{resolved_owner}_{normalized_currency}"
+        existing = db.scalar(
+            select(SimulatedWallet).where(SimulatedWallet.code == anchor_code)
+        )
+        if existing is not None:
+            return existing
+        anchor = SimulatedWallet(
+            owner_user_id=resolved_owner,
+            code=anchor_code,
+            name="V1 Rule Scope Compatibility Anchor",
+            role="BUY_WALLET",
+            currency=normalized_currency,
+            max_budget=Decimal("0"),
+            spent_dry_run=Decimal("0"),
+            is_active=True,
+        )
+        db.add(anchor)
+        db.flush()
+        return anchor
+
     def create_rule(
         self,
         db: Session,
         *,
         name: str,
-        wallet_id: int,
+        wallet_id: int | None = None,
         currency: str,
         max_buy_price: Decimal,
         min_discount_pct: Decimal = Decimal("0.00"),
@@ -198,12 +239,21 @@ class RuleEngineService:
         is_admin: bool = True,
         commit: bool = True,
     ) -> BuyRule:
-        wallet = db.get(SimulatedWallet, wallet_id)
-        if wallet is None:
-            raise ValueError(f"Simulated wallet {wallet_id} not found.")
-        if not is_admin and owner_user_id is not None and wallet.owner_user_id != owner_user_id:
-            raise PermissionDeniedError("Cannot bind a BuyRule to another user's wallet.")
         normalized_currency = validate_supported_currency(currency)
+        if wallet_id is not None:
+            wallet = db.get(SimulatedWallet, wallet_id)
+            if wallet is None:
+                raise ValueError(f"Simulated wallet {wallet_id} not found.")
+            if not is_admin and owner_user_id is not None and wallet.owner_user_id != owner_user_id:
+                raise PermissionDeniedError("Cannot bind a BuyRule to another user's wallet.")
+            resolved_owner = owner_user_id if owner_user_id is not None else wallet.owner_user_id
+        else:
+            wallet = self._resolve_or_create_scope_anchor_wallet(
+                db,
+                owner_user_id=owner_user_id,
+                currency=normalized_currency,
+            )
+            resolved_owner = wallet.owner_user_id
         if max_buy_price <= Decimal("0"):
             raise ValueError("max_buy_price must be positive.")
         if min_discount_pct < Decimal("0") or min_expected_profit < Decimal("0"):
@@ -211,11 +261,10 @@ class RuleEngineService:
         if min_roi_pct < Decimal("0") or transaction_cost < Decimal("0") or conversion_cost < Decimal("0"):
             raise ValueError("min_roi_pct, transaction_cost, and conversion_cost must be non-negative.")
 
-        resolved_owner = owner_user_id if owner_user_id is not None else wallet.owner_user_id
         rule = BuyRule(
             owner_user_id=resolved_owner,
             name=name.strip(),
-            wallet_id=wallet_id,
+            wallet_id=wallet.id,
             collection=collection.strip() if collection else None,
             model=model.strip() if model else None,
             backdrop=backdrop.strip() if backdrop else None,
@@ -564,7 +613,8 @@ class RuleEngineService:
                 expected_roi_pct = quantize_percent((expected_net_profit / total_cost) * Decimal("100"))
                 min_roi_required = rule.min_roi_pct or Decimal("0.00")
 
-                # 4. Evaluate Rule thresholds & isolated wallet budget
+                # 4. Evaluate Rule thresholds (& legacy isolated wallet budget only if non-anchor)
+                anchor_mode = is_v1_anchor_wallet(wallet)
                 if listing.price > rule.max_buy_price:
                     decision = "REJECTED_PRICE_LIMIT"
                     reasons.append(
@@ -585,24 +635,30 @@ class RuleEngineService:
                     reasons.append(
                         f"Expected ROI {expected_roi_pct}% is below min_roi_pct {min_roi_required}%."
                     )
-                elif wallet.role != "BUY_WALLET" or not wallet.is_active:
+                elif not anchor_mode and (wallet.role != "BUY_WALLET" or not wallet.is_active):
                     decision = "REJECTED_BUDGET"
                     reasons.append(
                         f"Assigned wallet '{wallet.code}' is not an active BUY_WALLET; fallback to other wallets is forbidden."
                     )
-                elif wallet.remaining_budget < total_cost:
+                elif not anchor_mode and wallet.remaining_budget < total_cost:
                     decision = "REJECTED_BUDGET"
                     reasons.append(
                         f"Insufficient remaining budget in wallet '{wallet.code}': remaining={wallet.remaining_budget}, required={total_cost}."
                     )
                 else:
                     decision = "APPROVED_FOR_DRY_RUN"
-                    reasons.append(
-                        f"Dry-run approved: price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}, wallet={wallet.code}."
-                    )
+                    if anchor_mode:
+                        reasons.append(
+                            f"Opportunity approved (V1 evaluation): price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}."
+                        )
+                    else:
+                        reasons.append(
+                            f"Dry-run approved: price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}, wallet={wallet.code}."
+                        )
                     approved_total_cost = total_cost
 
         if not persist:
+            anchor = is_v1_anchor_wallet(wallet)
             return DryRunOpportunityView(
                 id=None,
                 rule_id=rule.id,
@@ -610,8 +666,8 @@ class RuleEngineService:
                 listing_id=listing.id,
                 reference_listing_id=ref_listing_id,
                 wallet_id=wallet.id,
-                wallet_code=wallet.code,
-                wallet_remaining_budget=wallet.remaining_budget,
+                wallet_code="V1_ACCOUNT_ALLOCATION" if anchor else wallet.code,
+                wallet_remaining_budget=Decimal("0") if anchor else wallet.remaining_budget,
                 decision=decision,
                 currency=listing.currency,
                 candidate_price=listing.price,
@@ -628,10 +684,12 @@ class RuleEngineService:
 
         if decision == "APPROVED_FOR_DRY_RUN":
             prior_spent = wallet.spent_dry_run
+            anchor = is_v1_anchor_wallet(wallet)
             link_stage = False
             try:
                 with db.begin_nested():
-                    wallet.spent_dry_run = prior_spent + approved_total_cost
+                    if not anchor:
+                        wallet.spent_dry_run = prior_spent + approved_total_cost
                     record = DryRunOpportunity(
                         owner_user_id=rule.owner_user_id,
                         rule_id=rule.id,
@@ -658,9 +716,9 @@ class RuleEngineService:
                         db.add(
                             FxTransactionLink(
                                 snapshot_id=fx_snapshot_id,
-                                transaction_type=FxTransactionType.DRY_RUN.value,
+                                transaction_type="DRY_RUN",
                                 transaction_id=record.id,
-                                purpose=FxLinkPurpose.COMPARISON.value,
+                                purpose="COMPARISON",
                                 linked_at=now_utc,
                             )
                         )

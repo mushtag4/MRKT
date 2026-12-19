@@ -6,7 +6,6 @@ import {
   BuyRuleItem,
   DryRunOpportunityItem,
   ListingView,
-  SimulatedWalletItem,
 } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
 import { AuthService } from '../../core/services/auth.service';
@@ -21,8 +20,10 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">محرك الفرص ومحاكاة الشراء (Opportunity Engine — Dry-run)</h1>
-        <p class="page-subtitle">تقييم فرص الشراء وفق القواعد والميزانيات المعزولة دون تنفيذ أي شراء فعلي</p>
+        <h1 class="page-title">قواعد الاقتناص وتقييم الفرص (Buy Rules &amp; Opportunities)</h1>
+        <p class="page-subtitle">
+          إعداد شروط استهداف الهدايا والربح المستهدف والحد الأقصى للشراء ومراجعة نتائج التقييم — MRKT السوق الأساسي المستهدف وTelegram مصدر مراقبة العروض
+        </p>
       </div>
       <button type="button" class="btn btn-primary" (click)="load()" [disabled]="loading()">
         تحديث البيانات
@@ -30,8 +31,10 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
     </div>
 
     <div class="notice notice-info">
-      <strong>وضع المحاكاة فقط (Dry-run Only):</strong>
-      <span>لا توجد عمليات شراء حقيقية أو توقيعات TON أو ربط محافظ حية في هذه المرحلة.</span>
+      <strong>نطاق النسخة V1:</strong>
+      <span>
+        أُزيلت المحافظ الداخلية وTreasury Keeper وإدارة الصرف اليدوي من المسار التشغيلي. الشراء الفعلي يتطلب مسار تنفيذ مصرحاً به وحسابات Telegram مرتبطة (المرحلة القادمة).
+      </span>
     </div>
 
     @if (loading()) {
@@ -39,163 +42,155 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
     } @else if (error()) {
       <app-state-panel
         mode="error"
-        title="تعذر تحميل محرك الفرص"
+        title="تعذر تحميل قواعد الاقتناص"
         [message]="error()!.message"
         [detail]="error()!.detail || ''"
         (retry)="load()"
       />
     } @else {
-      <!-- Wallets / Budgets -->
-      <section class="card" style="margin-bottom: 1.25rem;">
-        <div class="card-header">
-          <h2 class="card-title">محافظ المحاكاة والميزانيات المعزولة</h2>
-        </div>
-
-        @if (wallets().length === 0) {
-          <p style="color: var(--text-secondary); margin: 0 0 1rem;">لا توجد محافظ محاكاة مسجلة بعد.</p>
-        } @else {
-          <div class="kpi-grid" style="margin-bottom: 1rem;">
-            @for (w of wallets(); track w.id) {
-              <div class="kpi-card">
-                <div style="display: flex; justify-content: space-between; align-items: center;">
-                  <span class="kpi-label mono">{{ w.code }}</span>
-                  <app-status-badge [value]="w.role" />
-                </div>
-                <span class="kpi-value">{{ w.remaining_budget }} <small>{{ w.currency }}</small></span>
-                <span class="kpi-meta mono">
-                  الحد: {{ w.max_budget }} | المحجوز Dry-run: {{ w.spent_dry_run }}
-                </span>
-              </div>
-            }
-          </div>
-        }
-
-        @if (canWrite()) {
-          <form class="filters-bar" (ngSubmit)="createWallet()" style="margin-bottom: 0;">
-          <div class="field">
-            <label>كود المحفظة</label>
-            <input class="input mono" [(ngModel)]="newWalletCode" name="newWalletCode" placeholder="buy_ton_1" required />
-          </div>
-          <div class="field">
-            <label>الاسم</label>
-            <input class="input" [(ngModel)]="newWalletName" name="newWalletName" placeholder="محفظة شراء رئيسية" required />
-          </div>
-          <div class="field">
-            <label>الدور</label>
-            <select class="select" [(ngModel)]="newWalletRole" name="newWalletRole">
-              <option value="BUY_WALLET">BUY_WALLET</option>
-              <option value="TREASURY">TREASURY</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>العملة</label>
-            <select class="select" [(ngModel)]="newWalletCurrency" name="newWalletCurrency">
-              <option value="TON">TON</option>
-              <option value="STARS">STARS</option>
-              <option value="GRAM">GRAM</option>
-            </select>
-          </div>
-          <div class="field">
-            <label>الحد الأقصى للميزانية</label>
-            <input class="input mono" [(ngModel)]="newWalletBudget" name="newWalletBudget" placeholder="250.00" required />
-          </div>
-          <button type="submit" class="btn">إنشاء محفظة</button>
-          </form>
-        }
-      </section>
-
       @if (canWrite()) {
         <div class="grid-2" style="margin-bottom: 1.25rem;">
-        <!-- Create Buy Rule -->
-        <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">إضافة قاعدة شراء (Buy Rule)</h2>
-          </div>
+          <!-- Create Buy Rule -->
+          <section class="card">
+            <div class="card-header">
+              <h2 class="card-title">إضافة قاعدة اقتناص (Buy Rule)</h2>
+            </div>
 
-          <form class="filters-bar" (ngSubmit)="createRule()" style="margin-bottom: 0;">
-            <div class="field">
-              <label>اسم القاعدة</label>
-              <input class="input" [(ngModel)]="newRuleName" name="newRuleName" placeholder="Plush Pepe 15%" required />
-            </div>
-            <div class="field">
-              <label>المحفظة</label>
-              <select class="select" [(ngModel)]="newRuleWalletId" name="newRuleWalletId" required>
-                @for (w of wallets(); track w.id) {
-                  <option [ngValue]="w.id">{{ w.code }} ({{ w.currency }})</option>
-                }
-              </select>
-            </div>
-            <div class="field">
-              <label>المجموعة (اختياري)</label>
-              <input class="input" [(ngModel)]="newRuleCollection" name="newRuleCollection" placeholder="Plush Pepe" />
-            </div>
-            <div class="field">
-              <label>العملة</label>
-              <select class="select" [(ngModel)]="newRuleCurrency" name="newRuleCurrency">
-                <option value="TON">TON</option>
-                <option value="STARS">STARS</option>
-                <option value="GRAM">GRAM</option>
-              </select>
-            </div>
-            <div class="field">
-              <label>أقصى سعر شراء</label>
-              <input class="input mono" [(ngModel)]="newRuleMaxPrice" name="newRuleMaxPrice" required />
-            </div>
-            <div class="field">
-              <label>أدنى خصم %</label>
-              <input class="input mono" [(ngModel)]="newRuleMinDiscount" name="newRuleMinDiscount" required />
-            </div>
-            <div class="field">
-              <label>أدنى ربح متوقع</label>
-              <input class="input mono" [(ngModel)]="newRuleMinProfit" name="newRuleMinProfit" required />
-            </div>
-            <button type="submit" class="btn btn-primary" [disabled]="!newRuleWalletId">حفظ القاعدة</button>
-          </form>
-        </section>
+            <form class="filters-bar" (ngSubmit)="createRule()" style="margin-bottom: 0;">
+              <div class="field">
+                <label>اسم القاعدة</label>
+                <input class="input" [(ngModel)]="newRuleName" name="newRuleName" placeholder="Plush Pepe 15%" required />
+              </div>
+              <div class="field">
+                <label>المجموعة (Collection)</label>
+                <input class="input" [(ngModel)]="newRuleCollection" name="newRuleCollection" placeholder="Plush Pepe" />
+              </div>
+              <div class="field">
+                <label>Model (اختياري)</label>
+                <input class="input" [(ngModel)]="newRuleModel" name="newRuleModel" placeholder="Poison Dart" />
+              </div>
+              <div class="field">
+                <label>Backdrop (اختياري)</label>
+                <input class="input" [(ngModel)]="newRuleBackdrop" name="newRuleBackdrop" placeholder="Rosewood" />
+              </div>
+              <div class="field">
+                <label>Symbol (اختياري)</label>
+                <input class="input" [(ngModel)]="newRuleSymbol" name="newRuleSymbol" placeholder="Coconut" />
+              </div>
+              <div class="field">
+                <label>العملة</label>
+                <select class="select" [(ngModel)]="newRuleCurrency" name="newRuleCurrency">
+                  <option value="TON">TON</option>
+                  <option value="STARS">STARS</option>
+                  <option value="GRAM">GRAM</option>
+                </select>
+              </div>
+              <div class="field">
+                <label>أقصى سعر شراء</label>
+                <input class="input mono" [(ngModel)]="newRuleMaxPrice" name="newRuleMaxPrice" required />
+              </div>
+              <div class="field">
+                <label>أدنى خصم %</label>
+                <input class="input mono" [(ngModel)]="newRuleMinDiscount" name="newRuleMinDiscount" required />
+              </div>
+              <div class="field">
+                <label>أدنى ربح متوقع</label>
+                <input class="input mono" [(ngModel)]="newRuleMinProfit" name="newRuleMinProfit" required />
+              </div>
+              <div class="field">
+                <label>أدنى عائد ROI %</label>
+                <input class="input mono" [(ngModel)]="newRuleMinRoi" name="newRuleMinRoi" required />
+              </div>
+              <div class="field">
+                <label>رسوم المعاملة المعروفة</label>
+                <input class="input mono" [(ngModel)]="newRuleTxCost" name="newRuleTxCost" required />
+              </div>
+              <button type="submit" class="btn btn-primary" [disabled]="!newRuleName.trim()">حفظ القاعدة</button>
+            </form>
+          </section>
 
-        <!-- Evaluate Opportunity -->
-        <section class="card">
-          <div class="card-header">
-            <h2 class="card-title">تقييم فرصة (Dry-run Evaluation)</h2>
-          </div>
+          <!-- Evaluate Opportunity -->
+          <section class="card">
+            <div class="card-header">
+              <h2 class="card-title">تقييم عرض مقابل السعر المرجعي</h2>
+            </div>
 
-          <form class="filters-bar" (ngSubmit)="evaluate()" style="margin-bottom: 0;">
-            <div class="field">
-              <label>القاعدة</label>
-              <select class="select" [(ngModel)]="evalRuleId" name="evalRuleId" required>
-                <option [ngValue]="null">-- اختر قاعدة --</option>
-                @for (r of rules(); track r.id) {
-                  <option [ngValue]="r.id">#{{ r.id }} — {{ r.name }} ({{ r.currency }})</option>
-                }
-              </select>
-            </div>
-            <div class="field">
-              <label>الإدراج المرشح</label>
-              <select class="select" [(ngModel)]="evalListingId" name="evalListingId" required>
-                <option [ngValue]="null">-- اختر إدراجاً --</option>
-                @for (l of listings(); track l.id) {
-                  <option [ngValue]="l.id">#{{ l.id }} — {{ l.collection }} ({{ l.price }} {{ l.currency }})</option>
-                }
-              </select>
-            </div>
-            <button type="submit" class="btn btn-primary" [disabled]="!evalRuleId || !evalListingId || evaluating()">
-              تشغيل تقييم Dry-run
-            </button>
-          </form>
+            <form class="filters-bar" (ngSubmit)="evaluate()" style="margin-bottom: 0;">
+              <div class="field">
+                <label>القاعدة</label>
+                <select class="select" [(ngModel)]="evalRuleId" name="evalRuleId" required>
+                  <option [ngValue]="null">-- اختر قاعدة --</option>
+                  @for (r of rules(); track r.id) {
+                    <option [ngValue]="r.id">#{{ r.id }} — {{ r.name }} ({{ r.currency }})</option>
+                  }
+                </select>
+              </div>
+              <div class="field">
+                <label>الإدراج المرشح</label>
+                <select class="select" [(ngModel)]="evalListingId" name="evalListingId" required>
+                  <option [ngValue]="null">-- اختر إدراجاً --</option>
+                  @for (l of listings(); track l.id) {
+                    <option [ngValue]="l.id">#{{ l.id }} — {{ l.collection }} ({{ l.price }} {{ l.currency }})</option>
+                  }
+                </select>
+              </div>
+              <button type="submit" class="btn btn-primary" [disabled]="!evalRuleId || !evalListingId || evaluating()">
+                تقييم الفرصة
+              </button>
+            </form>
 
-          @if (actionError()) {
-            <div class="notice notice-danger" style="margin-top: 0.85rem; margin-bottom: 0;">
-              {{ actionError() }}
-            </div>
-          }
+            @if (actionError()) {
+              <div class="notice notice-danger" style="margin-top: 0.85rem; margin-bottom: 0;">
+                {{ actionError() }}
+              </div>
+            }
           </section>
         </div>
       }
 
+      <!-- Active Buy Rules Summary -->
+      <section class="card" style="margin-bottom: 1.25rem;">
+        <div class="card-header">
+          <h2 class="card-title">القواعد المحفوظة ({{ rules().length }})</h2>
+        </div>
+        @if (rules().length === 0) {
+          <p style="color: var(--text-secondary); margin: 0;">لا توجد قواعد اقتناص محفوظة بعد.</p>
+        } @else {
+          <div class="table-wrap">
+            <table class="data-table" [class.compact]="prefs().compactTables">
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>القاعدة</th>
+                  <th>الهدف (Collection / Model / Backdrop / Symbol)</th>
+                  <th>أقصى سعر شراء</th>
+                  <th>الربح / ROI %</th>
+                  <th>الحالة</th>
+                </tr>
+              </thead>
+              <tbody>
+                @for (r of rules(); track r.id) {
+                  <tr>
+                    <td class="mono">{{ r.id }}</td>
+                    <td style="font-weight: 600;">{{ r.name }}</td>
+                    <td class="mono" style="font-size: 0.8rem;">
+                      {{ r.collection || '*' }} / {{ r.model || '*' }} / {{ r.backdrop || '*' }} / {{ r.symbol || '*' }}
+                    </td>
+                    <td class="mono">{{ r.max_buy_price }} {{ r.currency }}</td>
+                    <td class="mono">{{ r.min_expected_profit }} {{ r.currency }} / {{ r.min_roi_pct }}%</td>
+                    <td><app-status-badge [value]="r.is_active ? 'ACTIVE' : 'DISABLED'" /></td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </section>
+
       <!-- Evaluated Opportunities Table -->
       <section class="card">
         <div class="card-header">
-          <h2 class="card-title">نتائج تقييم الفرص (Dry-run Opportunities)</h2>
+          <h2 class="card-title">سجل الفرص المقيّمة وأسباب القرار</h2>
           <span class="mono" style="color: var(--text-secondary);">الإجمالي: {{ opportunities().length }}</span>
         </div>
 
@@ -203,7 +198,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
           <app-state-panel
             mode="empty"
             title="لا توجد فرص مقيّمة بعد"
-            message="أنشئ محفظة محاكاة وقاعدة شراء ثم شغّل تقييم Dry-run على أحد الإدراجات."
+            message="أضف قاعدة اقتناص ثم قيّم أحد العروض المتاحة مقابل السعر المرجعي."
           />
         } @else {
           <div class="table-wrap">
@@ -211,13 +206,13 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
               <thead>
                 <tr>
                   <th>#</th>
-                  <th>القاعدة / المحفظة</th>
+                  <th>القاعدة</th>
                   <th>سعر الإدراج</th>
                   <th>السعر المرجعي</th>
                   <th>الخصم %</th>
-                  <th>الرسوم / صافي الربح</th>
-                  <th>قرار المحرك</th>
-                  <th>الأسباب</th>
+                  <th>الرسوم / صافي الربح / ROI</th>
+                  <th>القرار</th>
+                  <th>السبب</th>
                   <th>التوقيت</th>
                 </tr>
               </thead>
@@ -225,18 +220,15 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                 @for (op of opportunities(); track op.id) {
                   <tr>
                     <td class="mono">{{ op.id }}</td>
-                    <td>
-                      <div style="font-weight: 600;">{{ op.rule_name }}</div>
-                      <div class="mono" style="font-size: 0.78rem; color: var(--text-secondary);">
-                        {{ op.wallet_code }} (متبقي: {{ op.wallet_remaining_budget }})
-                      </div>
-                    </td>
+                    <td style="font-weight: 600;">{{ op.rule_name }}</td>
                     <td class="mono">{{ op.candidate_price }} {{ op.currency }}</td>
                     <td class="mono">{{ op.reference_price ?? '—' }}</td>
                     <td class="mono">{{ op.discount_pct !== null ? op.discount_pct + '%' : '—' }}</td>
                     <td class="mono">
                       <div>رسوم: {{ op.known_fees ?? 'غير معروفة' }}</div>
-                      <div style="color: var(--accent-primary);">ربح: {{ op.expected_net_profit ?? '—' }}</div>
+                      <div style="color: var(--accent-primary);">
+                        ربح: {{ op.expected_net_profit ?? '—' }} ({{ op.expected_roi_pct ?? '—' }}%)
+                      </div>
                     </td>
                     <td><app-status-badge [value]="op.decision" /></td>
                     <td style="max-width: 280px; font-size: 0.8rem; color: var(--text-secondary);">
@@ -267,24 +259,21 @@ export class OpportunitiesComponent implements OnInit {
   readonly actionError = signal<string | null>(null);
   readonly evaluating = signal(false);
 
-  readonly wallets = signal<SimulatedWalletItem[]>([]);
   readonly rules = signal<BuyRuleItem[]>([]);
   readonly listings = signal<ListingView[]>([]);
   readonly opportunities = signal<DryRunOpportunityItem[]>([]);
 
-  newWalletCode = '';
-  newWalletName = '';
-  newWalletRole = 'BUY_WALLET';
-  newWalletCurrency = 'TON';
-  newWalletBudget = '250.00';
-
   newRuleName = '';
-  newRuleWalletId: number | null = null;
   newRuleCollection = 'Plush Pepe';
+  newRuleModel = '';
+  newRuleBackdrop = '';
+  newRuleSymbol = '';
   newRuleCurrency = 'TON';
   newRuleMaxPrice = '90.00';
   newRuleMinDiscount = '10.00';
   newRuleMinProfit = '5.00';
+  newRuleMinRoi = '0.00';
+  newRuleTxCost = '0.00';
 
   evalRuleId: number | null = null;
   evalListingId: number | null = null;
@@ -299,19 +288,14 @@ export class OpportunitiesComponent implements OnInit {
     const includeMock = this.prefs().includeMock;
 
     forkJoin({
-      wallets: this.api.getWallets(),
       rules: this.api.getBuyRules(),
       listings: this.api.getListings({ page: 1, page_size: 50, include_mock: includeMock }),
       opportunities: this.api.getOpportunities({ include_mock: includeMock, page: 1, page_size: 50 }),
     }).subscribe({
       next: (res) => {
-        this.wallets.set(res.wallets);
         this.rules.set(res.rules);
         this.listings.set(res.listings.items);
         this.opportunities.set(res.opportunities.items);
-        if (res.wallets.length > 0 && !this.newRuleWalletId) {
-          this.newRuleWalletId = res.wallets[0].id;
-        }
         if (res.rules.length > 0 && !this.evalRuleId) {
           this.evalRuleId = res.rules[0].id;
         }
@@ -324,39 +308,22 @@ export class OpportunitiesComponent implements OnInit {
     });
   }
 
-  createWallet(): void {
-    if (!this.newWalletCode.trim() || !this.newWalletName.trim()) return;
-    this.actionError.set(null);
-    this.api
-      .createWallet({
-        code: this.newWalletCode.trim(),
-        name: this.newWalletName.trim(),
-        role: this.newWalletRole,
-        currency: this.newWalletCurrency,
-        max_budget: this.newWalletBudget,
-      })
-      .subscribe({
-        next: () => {
-          this.newWalletCode = '';
-          this.newWalletName = '';
-          this.load();
-        },
-        error: (err: ApiErrorInfo) => this.actionError.set(err.detail || err.message),
-      });
-  }
-
   createRule(): void {
-    if (!this.newRuleName.trim() || !this.newRuleWalletId) return;
+    if (!this.newRuleName.trim()) return;
     this.actionError.set(null);
     this.api
       .createBuyRule({
         name: this.newRuleName.trim(),
-        wallet_id: this.newRuleWalletId,
         currency: this.newRuleCurrency,
         max_buy_price: this.newRuleMaxPrice,
         min_discount_pct: this.newRuleMinDiscount,
         min_expected_profit: this.newRuleMinProfit,
+        min_roi_pct: this.newRuleMinRoi,
+        transaction_cost: this.newRuleTxCost,
         collection: this.newRuleCollection.trim() || null,
+        model: this.newRuleModel.trim() || null,
+        backdrop: this.newRuleBackdrop.trim() || null,
+        symbol: this.newRuleSymbol.trim() || null,
         require_known_fees: true,
         allow_mock: this.prefs().includeMock,
       })
