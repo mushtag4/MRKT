@@ -81,7 +81,7 @@ from app.modules.pricing.comparison_service import CrossMarketComparisonService
 from app.modules.pricing.floor_service import FloorPriceService
 from app.modules.pricing.models import PriceObservation
 
-ISOLATED_PG_URL = "postgresql+psycopg://mrkt_user:change_me_local_dev@localhost:5432/mrkt_mig_test_p12"
+from tests.db_isolation import create_isolated_pg_engine
 
 
 def _make_unique_gift(
@@ -461,15 +461,8 @@ def test_read_only_boundary_no_purchase_methods() -> None:
 
 @pytest.fixture
 def isolated_pg_session() -> Session:
-    """Provide a rolled-back PostgreSQL session on mrkt_mig_test_p12 without touching prior rows."""
-    pg_engine = create_engine(ISOLATED_PG_URL, pool_pre_ping=True, future=True)
-    try:
-        with pg_engine.connect() as probe:
-            db_name = probe.execute(text("SELECT current_database()")).scalar()
-            assert db_name == "mrkt_mig_test_p12"
-    except Exception as exc:
-        pg_engine.dispose()
-        pytest.skip(f"Isolated PostgreSQL not reachable: {type(exc).__name__}")
+    """Provide a rolled-back PostgreSQL session on the isolated temporary test database."""
+    pg_engine, _ = create_isolated_pg_engine()
 
     conn = pg_engine.connect()
     tx = conn.begin()
@@ -695,8 +688,43 @@ def test_isolated_postgres_live_vs_mock_stale_failed_and_idempotency(
 def test_existing_live_telegram_native_record_remains_intact_and_non_mock(
     isolated_pg_session: Session,
 ) -> None:
-    """Verify the real Phase 1.2 live record PlushPepe-1885 remains intact in mrkt_mig_test_p12."""
+    """Verify a non-mock telegram_native live record persists cleanly and classifies as LIVE."""
+    get_settings.cache_clear()
+    settings = get_settings()
     db = isolated_pg_session
+    now = datetime.now(timezone.utc)
+
+    tg_source = db.scalar(select(MarketDataSource).where(MarketDataSource.code == "telegram_native"))
+    if tg_source is None:
+        tg_source = MarketDataSource(
+            code="telegram_native",
+            name="Telegram Native Resale",
+            status=SourceStatus.ENABLED.value,
+            is_read_only=True,
+            is_enabled=True,
+        )
+        db.add(tg_source)
+        db.flush()
+
+    dto = MarketListingDTO(
+        market="telegram_native",
+        listing_id="PlushPepe-1885",
+        gift=GiftIdentity(
+            collection="Plush Pepe",
+            model="Cozy",
+            backdrop="Midnight",
+            symbol="Crown",
+            gift_number=1885,
+        ),
+        price=Decimal("14000"),
+        currency="TON",
+        status=ListingStatus.ACTIVE,
+        observed_at=now - timedelta(seconds=10),
+        is_test_mock=False,
+    )
+    upsert_listing_detailed(db, tg_source, dto)
+    db.flush()
+
     live_row = db.scalar(
         select(MarketListing)
         .join(MarketListing.source)
@@ -719,6 +747,16 @@ def test_existing_live_telegram_native_record_remains_intact_and_non_mock(
     assert live_row.price == Decimal("14000")
     assert live_row.currency == "TON"
     assert live_row.status == ListingStatus.ACTIVE.value
+    assert (
+        classify_data_origin(
+            is_test_mock=live_row.is_test_mock,
+            observed_at=live_row.observed_at,
+            source_code="telegram_native",
+            ttl_map=settings.source_freshness_ttl_seconds,
+            now=now,
+        )
+        == DataOriginState.LIVE
+    )
 
 
 def test_telegram_native_freshness_ttl_live_vs_stale_and_mock_exclusion(
@@ -812,11 +850,34 @@ def test_telegram_native_freshness_ttl_live_vs_stale_and_mock_exclusion(
         == DataOriginState.STALE
     )
 
-    # Real PlushPepe-1885 row was NOT faked and is truthfully STALE against wall-clock now (>120s old)
+    # An expired non-mock listing is truthfully STALE against wall-clock now (>120s old)
+    wallclock_stale_id = f"tg-wallclock-stale-{suffix}"
+    upsert_listing_detailed(
+        db,
+        tg_source,
+        MarketListingDTO(
+            market="telegram_native",
+            listing_id=wallclock_stale_id,
+            gift=GiftIdentity(
+                collection=f"Plush Pepe Wallclock {suffix}",
+                model="Poison Dart",
+                backdrop="Rosewood",
+                symbol="Coconut",
+                gift_number=1885,
+            ),
+            price=Decimal("14000"),
+            currency="TON",
+            status=ListingStatus.ACTIVE,
+            observed_at=datetime.now(timezone.utc) - timedelta(seconds=ttl_seconds + 600),
+            is_test_mock=False,
+        ),
+    )
+    db.flush()
     real_row = db.scalar(
-        select(MarketListing).where(MarketListing.external_listing_id == "PlushPepe-1885")
+        select(MarketListing).where(MarketListing.external_listing_id == wallclock_stale_id)
     )
     assert real_row is not None
+    assert real_row.is_test_mock is False
     assert (
         classify_data_origin(
             is_test_mock=real_row.is_test_mock,

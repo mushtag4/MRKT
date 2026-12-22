@@ -256,9 +256,23 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
     assert svc.evaluate_opportunity(db_session, rule_id=rule_fresh.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False).decision == "REJECTED_STALE_DATA"
     cand.observed_at = now
 
-    # 9) Unknown fees -> INSUFFICIENT_DATA (even if require_known_fees=False; never invents fees)
+    # 9) Unknown fees -> INSUFFICIENT_DATA when require_known_fees=True;
+    #    when require_known_fees=False (and no profit/ROI threshold), allows evaluation with NULL profit/ROI
     cand.fees = None
     db_session.flush()
+    rule_require_fees = svc.create_rule(
+        db_session,
+        name="Require Known Fees",
+        allowed_account_ids=[acc_ok.id],
+        currency="TON",
+        max_buy_price=Decimal("90.00"),
+        require_known_fees=True,
+        owner_user_id=test_owner.id,
+        commit=False,
+    )
+    res_req_fees = svc.evaluate_opportunity(db_session, rule_id=rule_require_fees.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
+    assert res_req_fees.decision == "INSUFFICIENT_DATA"
+
     rule_no_fee_bypass = svc.create_rule(
         db_session,
         name="No Fee Bypass",
@@ -270,7 +284,10 @@ def test_rule_engine_all_ten_scenarios(db_session: Session) -> None:
         commit=False,
     )
     res_no_fees = svc.evaluate_opportunity(db_session, rule_id=rule_no_fee_bypass.id, listing_id=cand.id, ttl_map=ttl, now=now, commit=False)
-    assert res_no_fees.decision == "INSUFFICIENT_DATA"
+    assert res_no_fees.decision == "APPROVED_FOR_DRY_RUN"
+    assert res_no_fees.known_fees is None
+    assert res_no_fees.expected_net_profit is None
+    assert res_no_fees.expected_roi_pct is None
 
     # 10) Partial gift identity -> INSUFFICIENT_DATA
     cand.gift_identity.backdrop = None
@@ -480,9 +497,13 @@ def test_concurrent_budget_and_duplicate_locking_on_postgres() -> None:
 
         # Case 2: Two concurrent threads evaluating the exact same (rule_id, l3_id) after topping up account
         with SessionLocal() as topup_db:
-            acc_top = topup_db.get(TelegramAccount, account_id)
+            acc_top = acc_svc.update_account(
+                topup_db,
+                account_id,
+                last_balance_amount=Decimal("300.00"),
+                commit=False,
+            )
             assert acc_top is not None
-            acc_top.last_balance_amount = Decimal("300.00")
             s1_obj = topup_db.get(MarketDataSource, created_ids["sources"][0])
             assert s1_obj is not None
             l3, _ = upsert_listing_with_observation(

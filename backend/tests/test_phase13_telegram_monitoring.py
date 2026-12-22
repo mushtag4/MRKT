@@ -63,7 +63,7 @@ from app.modules.marketplaces.telegram_monitor import (
 from app.modules.users.bootstrap import ensure_default_roles
 from app.modules.users.models import User, UserRole
 
-ISOLATED_PG_URL = "postgresql+psycopg://mrkt_user:change_me_local_dev@localhost:5432/mrkt_mig_test_p12"
+from tests.db_isolation import create_isolated_pg_engine
 
 
 class _NonClosingSessionProxy:
@@ -173,13 +173,7 @@ class _FakeTelethonClient:
 
 @pytest.fixture
 def isolated_pg() -> Generator[Session, None, None]:
-    pg_engine = create_engine(ISOLATED_PG_URL, pool_pre_ping=True, future=True)
-    try:
-        with pg_engine.connect() as probe:
-            assert probe.execute(text("SELECT current_database()")).scalar() == "mrkt_mig_test_p12"
-    except Exception as exc:
-        pg_engine.dispose()
-        pytest.skip(f"Isolated PostgreSQL not reachable: {type(exc).__name__}")
+    pg_engine, _ = create_isolated_pg_engine()
 
     conn = pg_engine.connect()
     tx = conn.begin()
