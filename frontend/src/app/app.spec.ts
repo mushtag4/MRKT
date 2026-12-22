@@ -51,7 +51,7 @@ describe('MRKT Phase 04 Frontend', () => {
     const auth = TestBed.inject(AuthService);
 
     auth.login({ identifier: 'mrkt_admin', password: 'Password!2026' }).subscribe();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+    httpMock.expectOne('/api/v1/auth/login').flush({
       access_token: 'tok-1',
       token_type: 'bearer',
       expires_in: 900,
@@ -68,14 +68,14 @@ describe('MRKT Phase 04 Frontend', () => {
     const fixture = TestBed.createComponent(App);
     fixture.detectChanges();
 
-    const req = httpMock.expectOne('http://127.0.0.1:8000/api/v1/health');
+    const req = httpMock.expectOne('/api/v1/health');
     expect(req.request.method).toBe('GET');
     req.flush({ status: 'ok' });
 
     fixture.detectChanges();
     const compiled = fixture.nativeElement as HTMLElement;
     expect(compiled.textContent).toContain('MRKT');
-    expect(compiled.textContent).toContain('Backend متصل');
+    expect(compiled.textContent).toContain('متصل بالنظام');
     expect(compiled.textContent).toContain('mrkt_admin');
     expect(compiled.textContent).not.toContain('محافظ TON');
     expect(compiled.textContent).not.toContain('أسعار الصرف (FX)');
@@ -86,13 +86,13 @@ describe('MRKT Phase 04 Frontend', () => {
     const httpMock = TestBed.inject(HttpTestingController);
 
     api.getListings({ collection: 'Pepe', page: 2, include_mock: false }).subscribe();
-    const listingsReq = httpMock.expectOne((r) => r.url === 'http://127.0.0.1:8000/api/v1/listings');
+    const listingsReq = httpMock.expectOne((r) => r.url === '/api/v1/listings');
     expect(listingsReq.request.params.get('collection')).toBe('Pepe');
     expect(listingsReq.request.params.get('page')).toBe('2');
     listingsReq.flush({ items: [], total: 0, page: 2, page_size: 20 });
 
     api.getFloors({ collection: 'Pepe', model: 'Gold' }).subscribe();
-    const floorsReq = httpMock.expectOne((r) => r.url === 'http://127.0.0.1:8000/api/v1/pricing/floors');
+    const floorsReq = httpMock.expectOne((r) => r.url === '/api/v1/pricing/floors');
     expect(floorsReq.request.params.get('collection')).toBe('Pepe');
     expect(floorsReq.request.params.get('model')).toBe('Gold');
     floorsReq.flush({
@@ -108,25 +108,25 @@ describe('MRKT Phase 04 Frontend', () => {
     });
 
     api.compareListing(42, false).subscribe();
-    const cmpReq = httpMock.expectOne((r) => r.url === 'http://127.0.0.1:8000/api/v1/pricing/compare');
+    const cmpReq = httpMock.expectOne((r) => r.url === '/api/v1/pricing/compare');
     expect(cmpReq.request.params.get('listing_id')).toBe('42');
     cmpReq.flush({});
 
     api.getPriceHistory({ gift_identity_id: 7, currency: 'TON' }).subscribe();
-    const histReq = httpMock.expectOne((r) => r.url === 'http://127.0.0.1:8000/api/v1/pricing/history');
+    const histReq = httpMock.expectOne((r) => r.url === '/api/v1/pricing/history');
     expect(histReq.request.params.get('gift_identity_id')).toBe('7');
     expect(histReq.request.params.get('currency')).toBe('TON');
     histReq.flush({ gift_identity_id: 7, currency: 'TON', series_by_source: [] });
 
     api.getMonitoringOverview(false).subscribe();
-    httpMock.expectOne((r) => r.url === 'http://127.0.0.1:8000/api/v1/monitoring/overview').flush({});
+    httpMock.expectOne((r) => r.url === '/api/v1/monitoring/overview').flush({});
 
     api.getMonitoringSources().subscribe();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/monitoring/sources').flush([]);
+    httpMock.expectOne('/api/v1/monitoring/sources').flush([]);
 
     api.getIngestionRuns({ source_code: 'mrkt', page: 1 }).subscribe();
     const runsReq = httpMock.expectOne(
-      (r) => r.url === 'http://127.0.0.1:8000/api/v1/monitoring/ingestion-runs',
+      (r) => r.url === '/api/v1/monitoring/ingestion-runs',
     );
     expect(runsReq.request.params.get('source_code')).toBe('mrkt');
     runsReq.flush({ items: [], total: 0, page: 1, page_size: 20 });
@@ -138,7 +138,7 @@ describe('MRKT Phase 04 Frontend', () => {
     // Dashboard
     const dash = TestBed.createComponent(DashboardComponent);
     dash.detectChanges();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/health').flush({ status: 'ok' });
+    httpMock.expectOne('/api/v1/health').flush({ status: 'ok' });
     httpMock
       .expectOne((r) => r.url.endsWith('/monitoring/overview'))
       .flush({
@@ -153,10 +153,6 @@ describe('MRKT Phase 04 Frontend', () => {
         recent_rejected_records: 0,
         recent_ingestion_errors: [],
       });
-    httpMock.expectOne((r) => r.url.endsWith('/monitoring/sources')).flush([]);
-    httpMock
-      .expectOne((r) => r.url.endsWith('/monitoring/ingestion-runs'))
-      .flush({ items: [], total: 0, page: 1, page_size: 6 });
     httpMock
       .expectOne((r) => r.url.endsWith('/pricing/floors'))
       .flush({
@@ -213,6 +209,17 @@ describe('MRKT Phase 04 Frontend', () => {
     const mon = TestBed.createComponent(MonitoringComponent);
     mon.detectChanges();
     httpMock.expectOne((r) => r.url.endsWith('/monitoring/sources')).flush([]);
+    httpMock.expectOne((r) => r.url.endsWith('/monitoring/portals/status')).flush({
+      api_key_configured: false,
+      base_url: 'https://portal-market.com/partners',
+      read_only: true,
+      connected: false,
+      error_code: 'PARTNER_KEY_MISSING',
+      error_message: 'not configured',
+      commission: null,
+      withdrawal_fee: null,
+      usd_course: null,
+    });
     httpMock
       .expectOne((r) => r.url.endsWith('/monitoring/ingestion-runs'))
       .flush({ items: [], total: 0, page: 1, page_size: 15 });
@@ -223,8 +230,27 @@ describe('MRKT Phase 04 Frontend', () => {
     httpMock.expectOne((r) => r.url.endsWith('/telegram-accounts')).flush([]);
     httpMock.expectOne((r) => r.url.endsWith('/opportunities/rules')).flush([]);
     httpMock
-      .expectOne((r) => r.url.endsWith('/listings'))
-      .flush({ items: [], total: 0, page: 1, page_size: 50 });
+      .expectOne((r) => r.url.endsWith('/opportunities/gift-catalog'))
+      .flush({
+        source_code: 'telegram_native',
+        resolved_collection_id: null,
+        resolved_collection_name: null,
+        collections: [],
+        models: [],
+        backdrops: [],
+        symbols: [],
+        gift_numbers: [],
+        summary: {
+          matching_count: 0,
+          fresh_count: 0,
+          floor_price: null,
+          floor_currency: null,
+          price_source: null,
+          last_observed_at: null,
+          freshness_status: null,
+          missing_fields: [],
+        },
+      });
     httpMock
       .expectOne((r) => r.url.endsWith('/opportunities'))
       .flush({ items: [], total: 0, page: 1, page_size: 50 });

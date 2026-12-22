@@ -50,7 +50,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     fixture.componentInstance.password = 'StrongPass!2026';
     fixture.componentInstance.submit();
 
-    const req = httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login');
+    const req = httpMock.expectOne('/api/v1/auth/login');
     expect(req.request.method).toBe('POST');
     expect(req.request.withCredentials).toBe(true);
     req.flush({
@@ -83,7 +83,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     fixture.componentInstance.password = 'wrong';
     fixture.componentInstance.submit();
 
-    const req = httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login');
+    const req = httpMock.expectOne('/api/v1/auth/login');
     req.flush({ detail: 'Invalid credentials.' }, { status: 401, statusText: 'Unauthorized' });
 
     expect(auth.isAuthenticated()).toBe(false);
@@ -98,7 +98,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     let done = false;
     auth.restoreSession().subscribe(() => (done = true));
 
-    const req = httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/refresh');
+    const req = httpMock.expectOne('/api/v1/auth/refresh');
     expect(req.request.withCredentials).toBe(true);
     expect(req.request.headers.get('X-CSRF-Token')).toBe('cookie-csrf-123');
     req.flush({
@@ -120,7 +120,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     const httpMock = TestBed.inject(HttpTestingController);
 
     auth.login({ identifier: 'u', password: 'p' }).subscribe();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+    httpMock.expectOne('/api/v1/auth/login').flush({
       access_token: 'expired-jwt',
       token_type: 'bearer',
       expires_in: 900,
@@ -130,21 +130,21 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
 
     let results: unknown[] = [];
     forkJoin([
-      http.get('http://127.0.0.1:8000/api/v1/listings'),
-      http.get('http://127.0.0.1:8000/api/v1/monitoring/overview'),
-      http.get('http://127.0.0.1:8000/api/v1/opportunities/wallets'),
+      http.get('/api/v1/listings'),
+      http.get('/api/v1/monitoring/overview'),
+      http.get('/api/v1/opportunities/wallets'),
     ]).subscribe((res) => (results = res));
 
-    const r1 = httpMock.expectOne('http://127.0.0.1:8000/api/v1/listings');
-    const r2 = httpMock.expectOne('http://127.0.0.1:8000/api/v1/monitoring/overview');
-    const r3 = httpMock.expectOne('http://127.0.0.1:8000/api/v1/opportunities/wallets');
+    const r1 = httpMock.expectOne('/api/v1/listings');
+    const r2 = httpMock.expectOne('/api/v1/monitoring/overview');
+    const r3 = httpMock.expectOne('/api/v1/opportunities/wallets');
 
     r1.flush({ detail: 'expired' }, { status: 401, statusText: 'Unauthorized' });
     r2.flush({ detail: 'expired' }, { status: 401, statusText: 'Unauthorized' });
     r3.flush({ detail: 'expired' }, { status: 401, statusText: 'Unauthorized' });
 
     // Exactly ONE refresh request must be issued
-    const refreshReq = httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/refresh');
+    const refreshReq = httpMock.expectOne('/api/v1/auth/refresh');
     expect(refreshReq.request.headers.get('X-CSRF-Token')).toBe('csrf-a');
     refreshReq.flush({
       access_token: 'fresh-jwt',
@@ -155,9 +155,9 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     });
 
     // All 3 original requests retried with fresh-jwt
-    const retry1 = httpMock.expectOne('http://127.0.0.1:8000/api/v1/listings');
-    const retry2 = httpMock.expectOne('http://127.0.0.1:8000/api/v1/monitoring/overview');
-    const retry3 = httpMock.expectOne('http://127.0.0.1:8000/api/v1/opportunities/wallets');
+    const retry1 = httpMock.expectOne('/api/v1/listings');
+    const retry2 = httpMock.expectOne('/api/v1/monitoring/overview');
+    const retry3 = httpMock.expectOne('/api/v1/opportunities/wallets');
     expect(retry1.request.headers.get('Authorization')).toBe('Bearer fresh-jwt');
     expect(retry2.request.headers.get('Authorization')).toBe('Bearer fresh-jwt');
     expect(retry3.request.headers.get('Authorization')).toBe('Bearer fresh-jwt');
@@ -176,7 +176,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     const navSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
 
     auth.login({ identifier: 'u', password: 'p' }).subscribe();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+    httpMock.expectOne('/api/v1/auth/login').flush({
       access_token: 'old-jwt',
       token_type: 'bearer',
       expires_in: 900,
@@ -185,16 +185,16 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     });
 
     let failedStatus = 0;
-    http.get('http://127.0.0.1:8000/api/v1/listings').subscribe({
+    http.get('/api/v1/listings').subscribe({
       error: (err) => (failedStatus = err.status),
     });
 
     httpMock
-      .expectOne('http://127.0.0.1:8000/api/v1/listings')
+      .expectOne('/api/v1/listings')
       .flush({ detail: 'expired' }, { status: 401, statusText: 'Unauthorized' });
 
     httpMock
-      .expectOne('http://127.0.0.1:8000/api/v1/auth/refresh')
+      .expectOne('/api/v1/auth/refresh')
       .flush({ detail: 'reuse' }, { status: 401, statusText: 'Unauthorized' });
 
     expect(failedStatus).toBe(401);
@@ -216,7 +216,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
 
     // Login as VIEWER
     auth.login({ identifier: 'v', password: 'p' }).subscribe();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+    httpMock.expectOne('/api/v1/auth/login').flush({
       access_token: 'v-jwt',
       token_type: 'bearer',
       expires_in: 900,
@@ -236,7 +236,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     // ADMIN, OPERATOR, ANALYST allowed
     for (const role of ['ADMIN', 'OPERATOR', 'ANALYST'] as const) {
       auth.login({ identifier: role, password: 'p' }).subscribe();
-      httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+      httpMock.expectOne('/api/v1/auth/login').flush({
         access_token: `${role}-jwt`,
         token_type: 'bearer',
         expires_in: 900,
@@ -254,7 +254,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     const navSpy = vi.spyOn(router, 'navigate').mockResolvedValue(true);
 
     auth.login({ identifier: 'a', password: 'p' }).subscribe();
-    httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/login').flush({
+    httpMock.expectOne('/api/v1/auth/login').flush({
       access_token: 'jwt-1',
       token_type: 'bearer',
       expires_in: 900,
@@ -263,7 +263,7 @@ describe('Phase 07 Step 5: Angular Authentication, Interceptor & Guards', () => 
     });
 
     auth.logout(true).subscribe();
-    const outReq = httpMock.expectOne('http://127.0.0.1:8000/api/v1/auth/logout');
+    const outReq = httpMock.expectOne('/api/v1/auth/logout');
     expect(outReq.request.withCredentials).toBe(true);
     expect(outReq.request.headers.get('X-CSRF-Token')).toBe('csrf-logout');
     outReq.flush(null, { status: 204, statusText: 'No Content' });

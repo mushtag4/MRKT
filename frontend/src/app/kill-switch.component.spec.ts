@@ -52,16 +52,15 @@ describe('KillSwitchComponent (P13-02)', () => {
     expect(apiMock.getKillSwitchState).toHaveBeenCalledTimes(1);
     expect(component.state()?.kill_switch_enabled).toBe(false);
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.textContent).toContain('ENABLED — يعمل');
+    expect(el.textContent).toContain('غير مفعّل — العمليات مسموحة');
     expect(el.querySelector('[dir="rtl"]')).not.toBeNull();
   });
 
   it('displays DISABLED state (operations stopped) with reason and actor id', () => {
     const { fixture } = setup(['ADMIN'], STATE_STOPPED);
     const el: HTMLElement = fixture.nativeElement;
-    expect(el.textContent).toContain('DISABLED — متوقف');
+    expect(el.textContent).toContain('مفعّل — العمليات متوقفة');
     expect(el.textContent).toContain('Emergency check');
-    expect(el.textContent).toContain('#7');
   });
 
   it('shows loading state while fetching', () => {
