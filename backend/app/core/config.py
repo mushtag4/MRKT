@@ -52,6 +52,13 @@ class Settings(BaseSettings):
     telegram_max_reconnect_attempts: int = Field(default=3, ge=1, le=10)
     telegram_resale_page_limit: int = Field(default=20, ge=1, le=100)
 
+    # Portals Partner API (read-only GET external price source; GRAM currency)
+    portals_partner_api_key: str | None = None
+    portals_base_url: str = "https://portal-market.com/partners"
+    portals_request_timeout_seconds: float = Field(default=15.0, gt=0)
+    portals_page_limit: int = Field(default=50, ge=1, le=100)
+    portals_max_pages: int = Field(default=10, ge=1, le=50)
+
 
 @lru_cache
 def get_settings() -> Settings:

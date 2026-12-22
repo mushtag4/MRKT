@@ -56,6 +56,7 @@ class BuyRule(Base):
     backdrop: Mapped[str | None] = mapped_column(String(128), nullable=True)
     symbol: Mapped[str | None] = mapped_column(String(128), nullable=True)
     gift_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    criteria_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     currency: Mapped[str] = mapped_column(String(16), nullable=False, default="TON")
     max_buy_price: Mapped[Decimal] = mapped_column(Numeric(18, 9), nullable=False)
     min_discount_pct: Mapped[Decimal] = mapped_column(
@@ -202,6 +203,7 @@ class DryRunOpportunity(Base):
 
     rule: Mapped[BuyRule] = relationship()
     selected_account: Mapped[TelegramAccount | None] = relationship()
+    listing: Mapped["MarketListing"] = relationship(foreign_keys=[listing_id])
 
 
 class SystemControlState(Base):

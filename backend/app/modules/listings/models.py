@@ -13,6 +13,7 @@ from sqlalchemy import (
     Integer,
     Numeric,
     String,
+    Text,
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, mapped_column, relationship
@@ -82,6 +83,7 @@ class MarketListing(Base):
         nullable=True,
     )
     is_test_mock: Mapped[bool] = mapped_column(Boolean, nullable=False, default=False)
+    telegram_attributes_json: Mapped[str | None] = mapped_column(Text, nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, default=utcnow
     )
