@@ -14,7 +14,7 @@
         @if (!prefs().sidebarCollapsed) {
           <div class="brand-text">
             <div class="brand-title">MRKT</div>
-            <div class="brand-sub">Telegram Gifts Intel</div>
+            <div class="brand-sub">منصة هدايا تيليجرام</div>
           </div>
         }
         <button
@@ -28,27 +28,29 @@
       </div>
 
       <nav class="nav-list" aria-label="التنقل الرئيسي">
-        @for (item of visibleNavItems(); track item.path) {
-          <a
-            [routerLink]="item.path"
-            routerLinkActive="active"
-            class="nav-item"
-            (click)="closeMobileNav()"
-          >
-            <span class="nav-icon mono">{{ item.short }}</span>
-            @if (!prefs().sidebarCollapsed) {
-              <span class="nav-label">{{ item.label }}</span>
-            }
-          </a>
+        @for (group of visibleNavGroups(); track group.key) {
+          @if (!prefs().sidebarCollapsed) {
+            <div class="nav-group-title">{{ group.title }}</div>
+          }
+          @for (item of group.items; track item.path) {
+            <a
+              [routerLink]="item.path"
+              routerLinkActive="active"
+              class="nav-item"
+              (click)="closeMobileNav()"
+            >
+              <span class="nav-icon mono">{{ item.short }}</span>
+              @if (!prefs().sidebarCollapsed) {
+                <span class="nav-label">{{ item.label }}</span>
+              }
+            </a>
+          }
         }
       </nav>
 
       @if (!prefs().sidebarCollapsed) {
         <div class="sidebar-footer">
-          <div class="badge badge-neutral">قراءة وتحليل فقط</div>
-          <div style="font-size: 0.75rem; color: var(--text-muted); margin-top: 0.4rem;">
-            Phase 07 — Authenticated
-          </div>
+          <div class="badge badge-neutral">مراقبة وتحليل السوق</div>
         </div>
       }
     </aside>
@@ -70,20 +72,20 @@
 
         <div style="display: flex; align-items: center; gap: 0.65rem; flex-wrap: wrap;">
           @if (prefs().includeMock) {
-            <span class="badge badge-warning">MOCK MODE</span>
+            <span class="badge badge-warning">وضع الاختبار</span>
           }
           @if (backendOnline() === true) {
-            <span class="badge badge-success">Backend متصل</span>
+            <span class="badge badge-success">متصل بالنظام</span>
           } @else if (backendOnline() === false) {
             <button type="button" class="badge badge-danger" style="cursor: pointer;" (click)="checkHealth()">
-              Backend غير متصل (إعادة فحص)
+              غير متصل بالنظام (إعادة فحص)
             </button>
           } @else {
             <span class="badge badge-neutral">جاري فحص الاتصال...</span>
           }
 
           @if (auth.user(); as u) {
-            <span class="badge badge-info mono">{{ u.username }} ({{ u.roles.join(', ') }})</span>
+            <span class="badge badge-info">{{ u.username }} ({{ roleLabel(u.roles) }})</span>
             <button type="button" class="btn btn-sm" (click)="logout()">تسجيل الخروج</button>
           }
         </div>

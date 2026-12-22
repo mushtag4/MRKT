@@ -243,12 +243,21 @@ export type OpportunityDecision =
   | 'REJECTED_KILL_SWITCH'
   | 'INSUFFICIENT_DATA';
 
+export interface TelegramAccountBalanceItem {
+  currency: string;
+  balance_amount: string | null;
+  verified_at: string | null;
+  last_error: string | null;
+}
+
 export interface TelegramAccountItem {
   id: number;
   owner_user_id: number;
   account_code: string;
   display_name: string;
   account_label: string | null;
+  telegram_user_id?: number | null;
+  masked_phone?: string | null;
   has_encrypted_session: boolean;
   connection_state: string;
   is_active: boolean;
@@ -256,20 +265,37 @@ export interface TelegramAccountItem {
   last_balance_amount: string | null;
   last_balance_currency: string | null;
   balance_verified_at: string | null;
+  balances?: TelegramAccountBalanceItem[];
   is_operation_locked: boolean;
   created_at: string;
+}
+
+export interface BuyRuleAccountInfo {
+  id: number;
+  account_code: string;
+  display_name: string;
+  connection_state: string;
+  is_active: boolean;
+  last_balance_amount: string | null;
+  last_balance_currency: string | null;
+  is_operation_locked: boolean;
+  is_eligible_now: boolean;
+  ineligibility_reason: string | null;
 }
 
 export interface BuyRuleItem {
   id: number;
   name: string;
   collection: string | null;
+  collection_ids?: number[];
   model: string | null;
   backdrop: string | null;
   symbol: string | null;
   gift_number: number | null;
+  attribute_filters?: Record<string, string[]>;
   allowed_account_ids: number[];
   allowed_account_codes: string[];
+  allowed_accounts?: BuyRuleAccountInfo[];
   currency: string;
   max_buy_price: string;
   min_discount_pct: string;
@@ -302,6 +328,100 @@ export interface DryRunOpportunityItem {
   reasons: string[];
   is_test_mock: boolean;
   evaluated_at: string;
+  collection?: string | null;
+  model?: string | null;
+  backdrop?: string | null;
+  symbol?: string | null;
+  gift_number?: number | null;
+  source_code?: string | null;
+  observed_at?: string | null;
+  telegram_emoji?: string | null;
+}
+
+export interface MatchRunSummary {
+  checked: number;
+  created: number;
+  updated: number;
+  approved: number;
+  rejected: number;
+  insufficient_data: number;
+  errors: number;
+  error_details: string[];
+}
+
+export interface CatalogCollectionOption {
+  id: number;
+  slug: string;
+  name: string;
+  listing_count: number;
+  fresh_count?: number;
+  floor_price?: string | null;
+  floor_currency?: string | null;
+  last_observed_at?: string | null;
+  freshness_status?: string | null;
+  telegram_gift_id?: number | null;
+  telegram_emoji?: string | null;
+}
+
+export interface CatalogAttributeOption {
+  value: string;
+  listing_count: number;
+  floor_price?: string | null;
+  floor_currency?: string | null;
+  telegram_id?: number | null;
+  emoji?: string | null;
+  center_color?: string | null;
+  edge_color?: string | null;
+  pattern_color?: string | null;
+  text_color?: string | null;
+  rarity_permille?: number | null;
+}
+
+export interface CatalogAttributeGroup {
+  key: string;
+  tl_type: string;
+  display_label: string;
+  supports_multi_select: boolean;
+  options: CatalogAttributeOption[];
+}
+
+export interface CatalogTraitOption {
+  value: string;
+  listing_count: number;
+  floor_price?: string | null;
+  floor_currency?: string | null;
+}
+
+export interface CatalogGiftNumberOption {
+  gift_number: number;
+  listing_id: number;
+  price: string;
+  currency: string;
+  observed_at: string;
+}
+
+export interface CatalogSummary {
+  matching_count: number;
+  fresh_count: number;
+  floor_price: string | null;
+  floor_currency: string | null;
+  price_source: string | null;
+  last_observed_at: string | null;
+  freshness_status: string | null;
+  missing_fields: string[];
+}
+
+export interface GiftCatalogResponse {
+  source_code: string;
+  resolved_collection_id: number | null;
+  resolved_collection_name: string | null;
+  collections: CatalogCollectionOption[];
+  attributes?: CatalogAttributeGroup[];
+  models: CatalogTraitOption[];
+  backdrops: CatalogTraitOption[];
+  symbols: CatalogTraitOption[];
+  gift_numbers: CatalogGiftNumberOption[];
+  summary: CatalogSummary;
 }
 
 export interface PurchaseRecordItem {

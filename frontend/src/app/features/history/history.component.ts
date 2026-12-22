@@ -1,23 +1,29 @@
 import { DatePipe } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { ListingView, PriceHistoryResponse } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
 import { PreferencesService } from '../../core/services/preferences.service';
 import { PriceChartComponent } from '../../shared/components/price-chart.component';
 import { StatePanelComponent } from '../../shared/components/state-panel.component';
 import { StatusBadgeComponent } from '../../shared/components/status-badge.component';
+import { FormatDecimalPipe } from '../../shared/pipes/format-decimal.pipe';
 
 @Component({
   selector: 'app-history',
   standalone: true,
-  imports: [DatePipe, FormsModule, PriceChartComponent, StatePanelComponent, StatusBadgeComponent],
+  imports: [DatePipe, FormsModule, RouterLink, PriceChartComponent, StatePanelComponent, StatusBadgeComponent, FormatDecimalPipe],
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">سجل تغيّر الأسعار (Price History)</h1>
-        <p class="page-subtitle">تحليل السلاسل التاريخية مفصولة حسب المصدر والعملة من ملاحظات PriceObservation</p>
+        <h1 class="page-title">سجل الأسعار</h1>
+        <p class="page-subtitle">متابعة تغيّر سعر هدية عبر الزمن مفصولاً حسب المصدر والعملة</p>
+      </div>
+      <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+        <a routerLink="/listings" class="btn btn-sm">عروض السوق</a>
+        <a routerLink="/floors" class="btn btn-sm">أقل الأسعار</a>
+        <a routerLink="/comparison" class="btn btn-sm">مقارنة الأسعار</a>
       </div>
     </div>
 
@@ -122,14 +128,14 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                 <div class="kpi-card">
                   <span class="kpi-label">أدنى / أعلى سعر</span>
                   <span class="kpi-value" style="font-size: 1.15rem;">
-                    {{ series.min_price ?? '—' }} / {{ series.max_price ?? '—' }}
+                    {{ series.min_price | formatDecimal:'—' }} / {{ series.max_price | formatDecimal:'—' }}
                   </span>
                   <span class="kpi-meta mono">{{ res.currency }}</span>
                 </div>
                 <div class="kpi-card">
                   <span class="kpi-label">آخر سعر مرصود</span>
                   <span class="kpi-value" style="color: var(--accent-primary);">
-                    {{ series.latest_price ?? '—' }} {{ res.currency }}
+                    {{ series.latest_price | formatDecimal:'—' }} {{ res.currency }}
                   </span>
                 </div>
               </div>
@@ -152,7 +158,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                       <tr>
                         <td class="mono">{{ pt.observation_id }}</td>
                         <td class="mono">{{ pt.listing_id ?? '—' }}</td>
-                        <td class="mono" style="font-weight: 700;">{{ pt.price }} {{ pt.currency }}</td>
+                        <td class="mono" style="font-weight: 700;">{{ pt.price | formatDecimal }} {{ pt.currency }}</td>
                         <td class="mono">{{ pt.source_type }}</td>
                         <td class="mono" style="font-size: 0.78rem;">
                           {{ pt.observed_at | date: 'yyyy-MM-dd HH:mm:ss' }}

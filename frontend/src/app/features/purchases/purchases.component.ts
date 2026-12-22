@@ -5,11 +5,12 @@ import { GiftOwnershipItem, PurchaseRecordItem } from '../../core/models/market.
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
 import { StatePanelComponent } from '../../shared/components/state-panel.component';
 import { StatusBadgeComponent } from '../../shared/components/status-badge.component';
+import { FormatDecimalPipe } from '../../shared/pipes/format-decimal.pipe';
 
 @Component({
   selector: 'app-purchases',
   standalone: true,
-  imports: [DatePipe, StatePanelComponent, StatusBadgeComponent],
+  imports: [DatePipe, StatePanelComponent, StatusBadgeComponent, FormatDecimalPipe],
   template: `
     <div class="page-header">
       <div>
@@ -63,10 +64,10 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                       </div>
                     </td>
                     <td class="mono">{{ o.account_code }}</td>
-                    <td class="mono">{{ o.acquisition_cost }} {{ o.currency }}</td>
+                    <td class="mono">{{ o.acquisition_cost | formatDecimal }} {{ o.currency }}</td>
                     <td><app-status-badge [value]="o.status" /></td>
                     <td class="mono">
-                      {{ o.manual_sale_price ? o.manual_sale_price + ' ' + (o.manual_sale_currency || o.currency) : '—' }}
+                      {{ o.manual_sale_price ? ((o.manual_sale_price | formatDecimal) + ' ' + (o.manual_sale_currency || o.currency)) : '—' }}
                     </td>
                     <td class="mono" style="font-size: 0.78rem;">{{ o.acquired_at | date: 'yyyy-MM-dd HH:mm' }}</td>
                   </tr>
@@ -104,7 +105,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                     <td>{{ p.rule_name }}</td>
                     <td class="mono">{{ p.account_code }}</td>
                     <td class="mono">{{ p.source_code }} / {{ p.external_listing_id }}</td>
-                    <td class="mono">{{ p.total_cost }} {{ p.currency }}</td>
+                    <td class="mono">{{ p.total_cost | formatDecimal }} {{ p.currency }}</td>
                     <td><app-status-badge [value]="p.status" /></td>
                     <td class="mono" style="font-size: 0.78rem;">{{ p.executed_at | date: 'yyyy-MM-dd HH:mm' }}</td>
                   </tr>

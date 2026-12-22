@@ -4,7 +4,7 @@ import { UiPreferences } from '../models/market.models';
 const STORAGE_KEY = 'mrkt.ui.preferences.v1';
 
 const DEFAULT_PREFERENCES: UiPreferences = {
-  apiBaseUrl: 'http://127.0.0.1:8000/api/v1',
+  apiBaseUrl: '/api/v1',
   includeMock: false,
   includeStale: false,
   defaultPageSize: 20,
@@ -38,7 +38,14 @@ export class PreferencesService {
       const raw = globalThis.localStorage?.getItem(STORAGE_KEY);
       if (!raw) return { ...DEFAULT_PREFERENCES };
       const parsed = JSON.parse(raw) as Partial<UiPreferences>;
-      return { ...DEFAULT_PREFERENCES, ...parsed };
+      const merged = { ...DEFAULT_PREFERENCES, ...parsed };
+      if (
+        merged.apiBaseUrl === 'http://127.0.0.1:8000/api/v1' ||
+        merged.apiBaseUrl === 'http://localhost:8000/api/v1'
+      ) {
+        merged.apiBaseUrl = '/api/v1';
+      }
+      return merged;
     } catch {
       return { ...DEFAULT_PREFERENCES };
     }

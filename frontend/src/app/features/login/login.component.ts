@@ -44,7 +44,7 @@ import { AuthService } from '../../core/services/auth.service';
               name="identifier"
               autocomplete="username"
               required
-              placeholder="admin@example.com أو mrkt_admin"
+              placeholder="اسم المستخدم أو البريد الإلكتروني"
             />
           </div>
 
@@ -83,7 +83,7 @@ import { AuthService } from '../../core/services/auth.service';
         </form>
 
         <p style="margin: 1.25rem 0 0; font-size: 0.78rem; color: var(--text-muted); text-align: center;">
-          تُحفظ الجلسة بالذاكرة مع تجديد آمن عبر HttpOnly Cookie.
+          جلسة دخول آمنة ومحمية.
         </p>
       </div>
     </div>

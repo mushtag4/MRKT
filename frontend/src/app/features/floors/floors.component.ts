@@ -1,21 +1,28 @@
 import { DatePipe } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
+import { RouterLink } from '@angular/router';
 import { FloorPriceResponse } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
 import { PreferencesService } from '../../core/services/preferences.service';
 import { StatePanelComponent } from '../../shared/components/state-panel.component';
 import { StatusBadgeComponent } from '../../shared/components/status-badge.component';
+import { FormatDecimalPipe } from '../../shared/pipes/format-decimal.pipe';
 
 @Component({
   selector: 'app-floors',
   standalone: true,
-  imports: [DatePipe, FormsModule, StatePanelComponent, StatusBadgeComponent],
+  imports: [DatePipe, FormsModule, RouterLink, StatePanelComponent, StatusBadgeComponent, FormatDecimalPipe],
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">أقل أسعار العرض (Floor Prices)</h1>
-        <p class="page-subtitle">حساب أقل سعر عرض نشط مفصولاً حسب مستوى التجميع، العملة، والمصدر</p>
+        <h1 class="page-title">أقل الأسعار</h1>
+        <p class="page-subtitle">معرفة أقل سعر عرض متاح حالياً لكل مجموعة أو سمة مفصولاً حسب المصدر والعملة</p>
+      </div>
+      <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+        <a routerLink="/listings" class="btn btn-sm">عروض السوق</a>
+        <a routerLink="/comparison" class="btn btn-sm">مقارنة الأسعار</a>
+        <a routerLink="/history" class="btn btn-sm">سجل الأسعار</a>
       </div>
     </div>
 
@@ -92,7 +99,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
           @for (ov of res.overall_min_by_currency; track ov.currency) {
             <div class="kpi-card">
               <span class="kpi-label">أقل عرض إجمالي بعملة {{ ov.currency }}</span>
-              <span class="kpi-value">{{ ov.floor_price }} <small>{{ ov.currency }}</small></span>
+              <span class="kpi-value">{{ ov.floor_price | formatDecimal }} <small>{{ ov.currency }}</small></span>
               <span class="kpi-meta">المصدر: <span class="mono">{{ ov.source_code }}</span> — عرض #{{ ov.listing_id }}</span>
             </div>
           }
@@ -125,7 +132,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
                   <td class="mono" style="font-weight: 600;">{{ row.source_code }}</td>
                   <td class="mono">{{ row.currency }}</td>
                   <td class="mono" style="font-weight: 700; color: var(--accent-primary);">
-                    {{ row.floor_price }} {{ row.currency }}
+                    {{ row.floor_price | formatDecimal }} {{ row.currency }}
                   </td>
                   <td class="mono">{{ row.eligible_count }}</td>
                   <td class="mono">#{{ row.listing_id }}</td>

@@ -1,14 +1,93 @@
 import { Component, computed, input } from '@angular/core';
 
+const STATUS_LABELS: Record<string, string> = {
+  // Opportunity decisions
+  APPROVED_FOR_DRY_RUN: 'مطابقة لشروط القاعدة',
+  REJECTED_PRICE_LIMIT: 'السعر أعلى من الحد',
+  REJECTED_DISCOUNT: 'الخصم أقل من المطلوب',
+  REJECTED_PROFIT: 'الربح أقل من المطلوب',
+  REJECTED_ROI: 'العائد أقل من المطلوب',
+  REJECTED_NO_ELIGIBLE_ACCOUNT: 'لا يوجد حساب مؤهل',
+  REJECTED_INSUFFICIENT_BALANCE: 'الرصيد غير كافٍ',
+  REJECTED_ACCOUNT_CONFLICT: 'تعارض عملية على الحساب',
+  REJECTED_ACCOUNT_DISCONNECTED: 'الحساب غير متصل',
+  REJECTED_CURRENCY: 'عدم تطابق العملة',
+  REJECTED_STALE_DATA: 'بيانات السعر قديمة',
+  REJECTED_DUPLICATE: 'فرصة مكررة',
+  REJECTED_KILL_SWITCH: 'موقوفة بالإيقاف الطارئ',
+  INSUFFICIENT_DATA: 'بيانات غير كافية',
+
+  // Freshness & listing states
+  FRESH: 'حديث',
+  LIVE: 'مباشر',
+  STALE: 'قديم',
+  UNKNOWN_FRESHNESS_POLICY: 'سياسة التحديث غير مضبوطة',
+  FUTURE_TIMESTAMP: 'توقيت غير صالح',
+  ACTIVE: 'نشط',
+  SOLD: 'مباع',
+  EXPIRED: 'منتهي',
+  UNAVAILABLE: 'غير متاح',
+
+  // Monitor & account states
+  RUNNING: 'يعمل',
+  STOPPED: 'متوقف',
+  STARTING: 'جاري التشغيل',
+  STOPPING: 'جاري الإيقاف',
+  CONNECTED: 'متصل',
+  DISCONNECTED: 'غير متصل',
+  CONNECTING: 'جاري الاتصال',
+  RECONNECTING: 'إعادة الاتصال',
+  SESSION_EXPIRED: 'انتهت الجلسة',
+  AUTH_ERROR: 'خطأ مصادقة',
+  RATE_LIMITED: 'تجاوز حد الطلبات',
+
+  // Ingestion & source states
+  SUCCEEDED: 'اكتملت بنجاح',
+  SUCCESS: 'نجاح',
+  FAILED: 'فشلت',
+  PARTIAL: 'مكتملة جزئياً',
+  ENABLED: 'مفعّل',
+  DISABLED: 'معطّل',
+  CONFIGURED: 'مهيأ',
+  MOCK_ONLY: 'اختباري فقط',
+  NEEDS_APPROVAL: 'بانتظار الاعتماد',
+
+  // Comparison, floors & history
+  COMPARABLE: 'قابل للمقارنة',
+  CURRENCY_MISMATCH: 'اختلاف العملة',
+  NO_REFERENCE_DATA: 'لا يوجد سعر مرجعي',
+  CANDIDATE_STALE: 'العرض قديم',
+  PARTIAL_ATTRIBUTES: 'بعض السمات غير متوفرة',
+  CANDIDATE_UNAVAILABLE: 'العرض غير متاح',
+  COLLECTION: 'حسب المجموعة',
+  MODEL: 'حسب النموذج',
+  BACKDROP: 'حسب الخلفية',
+  EXACT_IDENTITY: 'مطابقة تامة للسمات',
+  UP: 'صاعد',
+  DOWN: 'هابط',
+  FLAT: 'مستقر',
+  AVAILABLE: 'متاح',
+  UNAVAILABLE_NO_LISTING_ID: 'غير متاح',
+
+  // Purchases & ownership
+  OWNED: 'مملوكة',
+  LISTED_MANUAL: 'معروضة يدوياً',
+  SOLD_MANUAL: 'مباعة يدوياً',
+  TRANSFERRED: 'محوّلة',
+  PENDING: 'قيد الانتظار',
+  CONFIRMED: 'مؤكد',
+  RECONCILIATION_REQUIRED: 'يتطلب مراجعة',
+};
+
 @Component({
   selector: 'app-status-badge',
   standalone: true,
-  template: `<span class="badge" [class]="badgeClass()">{{ label() }}</span>`,
+  template: `<span class="badge" [class]="badgeClass()" [attr.title]="value()">{{ label() }}</span>`,
 })
 export class StatusBadgeComponent {
   readonly value = input.required<string>();
 
-  readonly label = computed(() => this.value());
+  readonly label = computed(() => STATUS_LABELS[this.value().toUpperCase()] ?? this.value());
 
   readonly badgeClass = computed(() => {
     const v = this.value().toUpperCase();

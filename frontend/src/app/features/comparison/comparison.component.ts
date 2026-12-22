@@ -1,22 +1,29 @@
 import { DatePipe } from '@angular/common';
 import { Component, OnInit, inject, signal } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute } from '@angular/router';
+import { ActivatedRoute, RouterLink } from '@angular/router';
 import { CrossMarketComparison, ListingView } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
 import { PreferencesService } from '../../core/services/preferences.service';
 import { StatePanelComponent } from '../../shared/components/state-panel.component';
 import { StatusBadgeComponent } from '../../shared/components/status-badge.component';
+import { FormatDecimalPipe } from '../../shared/pipes/format-decimal.pipe';
+import { formatOperationalReason } from '../../shared/pipes/format-reason.pipe';
 
 @Component({
   selector: 'app-comparison',
   standalone: true,
-  imports: [DatePipe, FormsModule, StatePanelComponent, StatusBadgeComponent],
+  imports: [DatePipe, FormsModule, RouterLink, StatePanelComponent, StatusBadgeComponent, FormatDecimalPipe],
   template: `
     <div class="page-header">
       <div>
-        <h1 class="page-title">المقارنة العابرة للأسواق (Cross-Market Comparison)</h1>
-        <p class="page-subtitle">مقارنة إدراج مرشح بمصادر أخرى مطابقة في السمات الأربع والعملة (دون تحويل FX)</p>
+        <h1 class="page-title">مقارنة الأسعار</h1>
+        <p class="page-subtitle">مقارنة سعر عرض محدد مع المصادر الأخرى المطابقة في السمات والعملة</p>
+      </div>
+      <div style="display: flex; gap: 0.45rem; flex-wrap: wrap;">
+        <a routerLink="/listings" class="btn btn-sm">عروض السوق</a>
+        <a routerLink="/floors" class="btn btn-sm">أقل الأسعار</a>
+        <a routerLink="/history" class="btn btn-sm">سجل الأسعار</a>
       </div>
     </div>
 
@@ -99,8 +106,8 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
               <strong>سبب عدم قابلية المقارنة:</strong>
               <span>{{ reasonDescription(res.status) }}</span>
               @if (res.warnings.length > 0) {
-                <div class="mono" style="margin-top: 0.35rem; font-size: 0.8rem;">
-                  {{ res.warnings.join(' | ') }}
+                <div style="margin-top: 0.35rem; font-size: 0.84rem;">
+                  {{ formatWarnings(res.warnings) }}
                 </div>
               }
             </div>
@@ -110,27 +117,26 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
         <div class="kpi-grid" style="margin-bottom: 0;">
           <div class="kpi-card">
             <span class="kpi-label">سعر العرض المرشح</span>
-            <span class="kpi-value">{{ res.candidate_listing.price }} {{ res.currency }}</span>
+            <span class="kpi-value">{{ res.candidate_listing.price | formatDecimal }} {{ res.currency }}</span>
             <span class="kpi-meta mono">{{ res.candidate_listing.source_code }} — #{{ res.candidate_listing.id }}</span>
           </div>
           <div class="kpi-card">
             <span class="kpi-label">السعر المرجعي (مصدر مختلف)</span>
-            <span class="kpi-value">{{ res.reference_price ?? '—' }} {{ res.reference_price ? res.currency : '' }}</span>
+            <span class="kpi-value">{{ res.reference_price !== null ? ((res.reference_price | formatDecimal) + ' ' + res.currency) : 'غير متوفر' }}</span>
             <span class="kpi-meta mono">
               {{ res.reference_listing ? res.reference_listing.source_code + ' — #' + res.reference_listing.id : 'غير متوفر' }}
             </span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">فرق السعر (Price Diff)</span>
-            <span class="kpi-value">{{ res.price_diff ?? '—' }} {{ res.price_diff ? res.currency : '' }}</span>
-            <span class="kpi-meta">Reference - Candidate</span>
+            <span class="kpi-label">فرق السعر</span>
+            <span class="kpi-value">{{ res.price_diff !== null ? ((res.price_diff | formatDecimal) + ' ' + res.currency) : 'غير متوفر' }}</span>
+            <span class="kpi-meta">المرجعي − المرشح</span>
           </div>
           <div class="kpi-card">
-            <span class="kpi-label">نسبة الخصم (Discount %)</span>
+            <span class="kpi-label">نسبة الخصم</span>
             <span class="kpi-value" [style.color]="res.discount_pct ? 'var(--status-success)' : 'var(--text-muted)'">
-              {{ res.discount_pct !== null ? res.discount_pct + '%' : '—' }}
+              {{ res.discount_pct !== null ? (res.discount_pct | formatDecimal) + '%' : 'غير متوفر' }}
             </span>
-            <span class="kpi-meta">ROUND_HALF_UP لمنزلتين</span>
           </div>
         </div>
       </div>
@@ -139,10 +145,10 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
         <section class="card">
           <h3 class="card-title" style="margin-bottom: 0.85rem;">تفاصيل الإدراج المرشح</h3>
           <div style="display: grid; gap: 0.45rem; font-size: 0.88rem;">
-            <div><strong>Collection:</strong> {{ res.candidate_listing.collection }}</div>
-            <div><strong>Model:</strong> {{ res.candidate_listing.model || 'NULL' }}</div>
-            <div><strong>Backdrop:</strong> {{ res.candidate_listing.backdrop || 'NULL' }}</div>
-            <div><strong>Symbol:</strong> {{ res.candidate_listing.symbol || 'NULL' }}</div>
+            <div><strong>المجموعة:</strong> {{ res.candidate_listing.collection }}</div>
+            <div><strong>النموذج:</strong> {{ res.candidate_listing.model || 'غير متوفر' }}</div>
+            <div><strong>الخلفية:</strong> {{ res.candidate_listing.backdrop || 'غير متوفر' }}</div>
+            <div><strong>الرمز:</strong> {{ res.candidate_listing.symbol || 'غير متوفر' }}</div>
             <div><strong>المصدر:</strong> <span class="mono">{{ res.candidate_listing.source_code }}</span></div>
             <div><strong>الحداثة:</strong> <app-status-badge [value]="res.candidate_listing.freshness_status" /></div>
             <div><strong>وقت الرصد:</strong> <span class="mono">{{ res.candidate_listing.observed_at | date: 'yyyy-MM-dd HH:mm' }}</span></div>
@@ -212,6 +218,10 @@ export class ComparisonComponent implements OnInit {
     if (this.listingId) {
       this.compare();
     }
+  }
+
+  formatWarnings(warnings: readonly string[]): string {
+    return warnings.map((w) => formatOperationalReason(w)).join(' · ');
   }
 
   compare(): void {

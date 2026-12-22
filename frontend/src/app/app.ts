@@ -9,7 +9,14 @@ interface NavItem {
   path: string;
   label: string;
   short: string;
+  group: 'daily' | 'market' | 'admin';
   allowedRoles?: readonly RoleCode[];
+}
+
+interface NavGroup {
+  key: 'daily' | 'market' | 'admin';
+  title: string;
+  items: NavItem[];
 }
 
 @Component({
@@ -29,48 +36,57 @@ export class App implements OnInit {
   readonly backendOnline = signal<boolean | null>(null);
 
   private readonly allNavItems: NavItem[] = [
-    { path: '/dashboard', label: 'لوحة القيادة', short: 'DB' },
-    { path: '/listings', label: 'إدراجات السوق', short: 'LS' },
-    { path: '/floors', label: 'أقل الأسعار (Floors)', short: 'FL' },
-    { path: '/comparison', label: 'المقارنة العابرة', short: 'CM' },
-    { path: '/history', label: 'سجل الأسعار', short: 'PH' },
+    // Daily Operations
+    { path: '/dashboard', label: 'لوحة القيادة', short: 'DB', group: 'daily' },
     {
       path: '/opportunities',
-      label: 'قواعد الاقتناص والفرص',
+      label: 'الاقتناص والفرص',
       short: 'OP',
+      group: 'daily',
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
     {
       path: '/telegram-accounts',
       label: 'حسابات Telegram',
       short: 'TA',
+      group: 'daily',
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
     {
       path: '/purchases',
       label: 'المشتريات والملكية',
       short: 'PR',
+      group: 'daily',
+      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
+    },
+    // Market Discovery
+    { path: '/listings', label: 'عروض السوق', short: 'LS', group: 'market' },
+    { path: '/floors', label: 'أقل الأسعار', short: 'FL', group: 'market' },
+    { path: '/comparison', label: 'مقارنة الأسعار', short: 'CM', group: 'market' },
+    { path: '/history', label: 'سجل الأسعار', short: 'PH', group: 'market' },
+    // Administration & Monitoring
+    {
+      path: '/telegram-monitoring',
+      label: 'مراقبة سوق Telegram',
+      short: 'TG',
+      group: 'admin',
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
     {
       path: '/monitoring',
       label: 'مراقبة المصادر',
       short: 'MN',
-      allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
-    },
-    {
-      path: '/telegram-monitoring',
-      label: 'مراقبة سوق Telegram',
-      short: 'TG',
+      group: 'admin',
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
     {
       path: '/kill-switch',
       label: 'إيقاف الطوارئ',
       short: 'KS',
+      group: 'admin',
       allowedRoles: ['ADMIN', 'OPERATOR', 'ANALYST'],
     },
-    { path: '/settings', label: 'الإعدادات', short: 'ST' },
+    { path: '/settings', label: 'الإعدادات', short: 'ST', group: 'admin' },
   ];
 
   readonly visibleNavItems = computed(() =>
@@ -78,6 +94,22 @@ export class App implements OnInit {
       (item) => !item.allowedRoles || this.auth.hasAnyRole(item.allowedRoles),
     ),
   );
+
+  readonly visibleNavGroups = computed<NavGroup[]>(() => {
+    const items = this.visibleNavItems();
+    const defs: Array<{ key: 'daily' | 'market' | 'admin'; title: string }> = [
+      { key: 'daily', title: 'العمليات اليومية' },
+      { key: 'market', title: 'استكشاف السوق' },
+      { key: 'admin', title: 'الإدارة والمراقبة' },
+    ];
+    return defs
+      .map((d) => ({
+        key: d.key,
+        title: d.title,
+        items: items.filter((it) => it.group === d.key),
+      }))
+      .filter((g) => g.items.length > 0);
+  });
 
   ngOnInit(): void {
     this.checkHealth();
@@ -104,5 +136,15 @@ export class App implements OnInit {
 
   logout(): void {
     this.auth.logout(true).subscribe();
+  }
+
+  roleLabel(roles: readonly RoleCode[]): string {
+    const map: Record<RoleCode, string> = {
+      ADMIN: 'مدير النظام',
+      OPERATOR: 'مشغّل',
+      ANALYST: 'محلّل',
+      VIEWER: 'مشاهد',
+    };
+    return roles.map((r) => map[r] ?? r).join('، ');
   }
 }

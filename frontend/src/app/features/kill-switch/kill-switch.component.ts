@@ -27,10 +27,9 @@ function formatApiError(err: unknown): string {
   template: `
     <div class="page-header" dir="rtl">
       <div>
-        <h1 class="page-title">الإيقاف الطارئ العام (Global Kill Switch)</h1>
+        <h1 class="page-title">إيقاف الطوارئ العام</h1>
         <p class="page-subtitle">
-          التحكم المركزي في قبول العمليات الجديدة عبر <code>SystemControlState</code> دون حذف بيانات
-          أو إلغاء عمليات سابقة.
+          التحكم الفوري في إيقاف أو السماح بتقييم الفرص الجديدة دون حذف أي بيانات أو سجلات سابقة.
         </p>
       </div>
       <div class="ks-header-actions">
@@ -42,11 +41,9 @@ function formatApiError(err: unknown): string {
 
     <div class="notice notice-info" role="note" dir="rtl">
       <div class="notice-body">
-        <strong>نطاق الإيقاف الطارئ (FR-29)</strong>
+        <strong>متى يُستخدم إيقاف الطوارئ؟</strong>
         <div>
-          عند تفعيل الإيقاف الطارئ، يرفض الخادم تقييم أو اعتماد فرص <strong>Dry-run</strong> جديدة فقط
-          بقرار <code>REJECTED_KILL_SWITCH</code>. لا تُحذف السجلات السابقة ولا تتغير الأرصدة أو المحافظ
-          ولا يتعطل تسجيل الدخول أو القراءة.
+          عند تفعيل إيقاف الطوارئ، يتوقف النظام فوراً عن اعتماد أي فرص شراء جديدة. لا تُحذف السجلات السابقة ولا تتأثر الأرصدة أو تسجيل الدخول أو التصفح.
         </div>
       </div>
     </div>
@@ -82,37 +79,29 @@ function formatApiError(err: unknown): string {
               [class.badge-danger]="current.kill_switch_enabled"
               [class.badge-success]="!current.kill_switch_enabled"
             >
-              {{ current.kill_switch_enabled ? 'DISABLED — متوقف' : 'ENABLED — يعمل' }}
+              {{ current.kill_switch_enabled ? 'مفعّل — العمليات متوقفة' : 'غير مفعّل — العمليات مسموحة' }}
             </span>
           </div>
 
           <div class="ks-status-headline">
             @if (current.kill_switch_enabled) {
-              العمليات الجديدة متوقفة عالميًا
+              العمليات الجديدة متوقفة حالياً
             } @else {
-              العمليات الجديدة مسموحة
+              العمليات الجديدة مسموحة وتعمل بشكل طبيعي
             }
           </div>
           <p class="ks-muted">
             @if (current.kill_switch_enabled) {
-              النظام في وضع الإيقاف الطارئ (Kill Switch مُفعّل). أي تقييم فرصة جديد سيُرفض تلقائيًا.
+              إيقاف الطوارئ مفعّل. لن يتم اعتماد أي فرص جديدة حتى إعادة التشغيل.
             } @else {
-              النظام يعمل بصورة طبيعية وفق قواعد الفرص والميزانيات المعتمدة.
+              النظام يعمل بصورة طبيعية وفق قواعد الاقتناص المعتمدة.
             }
           </p>
 
           <dl class="ks-meta-list">
             <div>
-              <dt>مصدر الحالة</dt>
-              <dd><code>GET /api/v1/opportunities/kill-switch</code></dd>
-            </div>
-            <div>
               <dt>آخر تحديث</dt>
-              <dd>{{ current.updated_at | date: 'medium' }}</dd>
-            </div>
-            <div>
-              <dt>معرّف آخر مستخدم عدّل الحالة</dt>
-              <dd>{{ current.updated_by_user_id !== null ? ('#' + current.updated_by_user_id) : 'غير مسجّل' }}</dd>
+              <dd>{{ current.updated_at | date: 'yyyy-MM-dd HH:mm' }}</dd>
             </div>
             <div>
               <dt>سبب آخر تغيير</dt>

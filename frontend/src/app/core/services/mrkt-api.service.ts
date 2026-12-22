@@ -7,10 +7,13 @@ import {
   DryRunOpportunityItem,
   FloorPriceResponse,
   FloorsQueryParams,
+  GiftCatalogResponse,
   GiftOwnershipItem,
   HealthStatus,
+  IngestionRunItem,
   ListingView,
   ListingsQueryParams,
+  MatchRunSummary,
   MonitoringOverview,
   PaginatedIngestionRuns,
   PaginatedListings,
@@ -143,6 +146,38 @@ export class MrktApiService {
       .pipe(catchError((err) => this.handleError(err)));
   }
 
+  getPortalsStatus(): Observable<{
+    api_key_configured: boolean;
+    base_url: string;
+    read_only: boolean;
+    connected: boolean;
+    error_code: string | null;
+    error_message: string | null;
+    commission: string | null;
+    withdrawal_fee: string | null;
+    usd_course: string | null;
+  }> {
+    return this.http
+      .get<{
+        api_key_configured: boolean;
+        base_url: string;
+        read_only: boolean;
+        connected: boolean;
+        error_code: string | null;
+        error_message: string | null;
+        commission: string | null;
+        withdrawal_fee: string | null;
+        usd_course: string | null;
+      }>(`${this.baseUrl}/monitoring/portals/status`)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  syncPortalsCollection(collection: string): Observable<IngestionRunItem> {
+    return this.http
+      .post<IngestionRunItem>(`${this.baseUrl}/monitoring/portals/sync`, { collection })
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
   getIngestionRuns(filters: {
     source_code?: string;
     status?: string;
@@ -192,6 +227,99 @@ export class MrktApiService {
       .pipe(catchError((err) => this.handleError(err)));
   }
 
+  startTelegramAccountLogin(payload: {
+    phone_number: string;
+    account_code?: string | null;
+    display_name?: string | null;
+  }): Observable<{ login_token: string; masked_phone: string; status: 'CODE_SENT' }> {
+    return this.http
+      .post<{ login_token: string; masked_phone: string; status: 'CODE_SENT' }>(
+        `${this.baseUrl}/telegram-accounts/auth/start`,
+        payload,
+      )
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  verifyTelegramAccountLogin(payload: {
+    login_token: string;
+    code: string;
+    password?: string | null;
+    account_code?: string | null;
+    display_name?: string | null;
+  }): Observable<{
+    status: 'CONNECTED' | 'PASSWORD_REQUIRED';
+    login_token: string | null;
+    account: TelegramAccountItem | null;
+  }> {
+    return this.http
+      .post<{
+        status: 'CONNECTED' | 'PASSWORD_REQUIRED';
+        login_token: string | null;
+        account: TelegramAccountItem | null;
+      }>(`${this.baseUrl}/telegram-accounts/auth/verify`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  reconnectTelegramAccount(accountId: number): Observable<TelegramAccountItem> {
+    return this.http
+      .post<TelegramAccountItem>(`${this.baseUrl}/telegram-accounts/${accountId}/reconnect`, {})
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  refreshTelegramAccountBalance(accountId: number): Observable<TelegramAccountItem> {
+    return this.http
+      .post<TelegramAccountItem>(`${this.baseUrl}/telegram-accounts/${accountId}/refresh-balance`, {})
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  disconnectTelegramAccount(accountId: number): Observable<TelegramAccountItem> {
+    return this.http
+      .post<TelegramAccountItem>(`${this.baseUrl}/telegram-accounts/${accountId}/disconnect`, {})
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  deleteTelegramAccount(accountId: number): Observable<void> {
+    return this.http
+      .delete<void>(`${this.baseUrl}/telegram-accounts/${accountId}`)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  getGiftCatalog(query: {
+    collection_id?: number | null;
+    collection_ids?: number[];
+    collection?: string | null;
+    model?: string | null;
+    backdrop?: string | null;
+    symbol?: string | null;
+    gift_number?: number | null;
+    attribute_filters?: Record<string, string[]>;
+    currency?: string | null;
+    source_code?: string;
+  }): Observable<GiftCatalogResponse> {
+    let params = new HttpParams();
+    if (query.collection_id !== undefined && query.collection_id !== null) {
+      params = params.set('collection_id', String(query.collection_id));
+    }
+    if (query.collection_ids && query.collection_ids.length > 0) {
+      params = params.set('collection_ids', query.collection_ids.join(','));
+    }
+    if (query.collection) params = params.set('collection', query.collection.trim());
+    if (query.model) params = params.set('model', query.model.trim());
+    if (query.backdrop) params = params.set('backdrop', query.backdrop.trim());
+    if (query.symbol) params = params.set('symbol', query.symbol.trim());
+    if (query.gift_number !== undefined && query.gift_number !== null) {
+      params = params.set('gift_number', String(query.gift_number));
+    }
+    if (query.attribute_filters && Object.keys(query.attribute_filters).length > 0) {
+      params = params.set('attribute_filters_json', JSON.stringify(query.attribute_filters));
+    }
+    if (query.currency) params = params.set('currency', query.currency.trim());
+    if (query.source_code) params = params.set('source_code', query.source_code.trim());
+    return this.http
+      .get<GiftCatalogResponse>(`${this.baseUrl}/opportunities/gift-catalog`, { params })
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
   getBuyRules(): Observable<BuyRuleItem[]> {
     return this.http
       .get<BuyRuleItem[]>(`${this.baseUrl}/opportunities/rules`)
@@ -207,16 +335,46 @@ export class MrktApiService {
     min_roi_pct?: string;
     transaction_cost?: string;
     collection?: string | null;
+    collection_id?: number | null;
+    collection_ids?: number[];
     model?: string | null;
     backdrop?: string | null;
     symbol?: string | null;
     gift_number?: number | null;
+    attribute_filters?: Record<string, string[]>;
     allowed_account_ids: number[];
     require_known_fees: boolean;
     allow_mock: boolean;
   }): Observable<BuyRuleItem> {
     return this.http
       .post<BuyRuleItem>(`${this.baseUrl}/opportunities/rules`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  updateBuyRule(
+    ruleId: number,
+    payload: {
+      name?: string;
+      currency?: string;
+      max_buy_price?: string;
+      min_discount_pct?: string;
+      min_expected_profit?: string;
+      min_roi_pct?: string;
+      collection_ids?: number[];
+      attribute_filters?: Record<string, string[]>;
+      allowed_account_ids?: number[];
+      require_known_fees?: boolean;
+      is_active?: boolean;
+    },
+  ): Observable<BuyRuleItem> {
+    return this.http
+      .patch<BuyRuleItem>(`${this.baseUrl}/opportunities/rules/${ruleId}`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  cloneBuyRule(ruleId: number, name?: string): Observable<BuyRuleItem> {
+    return this.http
+      .post<BuyRuleItem>(`${this.baseUrl}/opportunities/rules/${ruleId}/clone`, name ? { name } : {})
       .pipe(catchError((err) => this.handleError(err)));
   }
 
@@ -257,6 +415,16 @@ export class MrktApiService {
   }): Observable<DryRunOpportunityItem> {
     return this.http
       .post<DryRunOpportunityItem>(`${this.baseUrl}/opportunities/evaluate`, payload)
+      .pipe(catchError((err) => this.handleError(err)));
+  }
+
+  runOpportunitiesMatch(payload?: {
+    rule_id?: number | null;
+    source_code?: string | null;
+    include_mock?: boolean;
+  }): Observable<MatchRunSummary> {
+    return this.http
+      .post<MatchRunSummary>(`${this.baseUrl}/opportunities/match`, payload ?? {})
       .pipe(catchError((err) => this.handleError(err)));
   }
 

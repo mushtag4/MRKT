@@ -4,14 +4,16 @@ import { FormsModule } from '@angular/forms';
 import { forkJoin } from 'rxjs';
 import { IngestionRunItem, SourceStatusItem } from '../../core/models/market.models';
 import { ApiErrorInfo, MrktApiService } from '../../core/services/mrkt-api.service';
+import { AuthService } from '../../core/services/auth.service';
 import { PreferencesService } from '../../core/services/preferences.service';
 import { StatePanelComponent } from '../../shared/components/state-panel.component';
 import { StatusBadgeComponent } from '../../shared/components/status-badge.component';
+import { FormatReasonPipe } from '../../shared/pipes/format-reason.pipe';
 
 @Component({
   selector: 'app-monitoring',
   standalone: true,
-  imports: [DatePipe, FormsModule, StatePanelComponent, StatusBadgeComponent],
+  imports: [DatePipe, FormsModule, StatePanelComponent, StatusBadgeComponent, FormatReasonPipe],
   template: `
     <div class="page-header">
       <div>
@@ -34,6 +36,44 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
         (retry)="load()"
       />
     } @else {
+      <section class="card" style="margin-bottom: 1.25rem;">
+        <div class="card-header">
+          <h2 class="card-title">مصدر Portals (قراءة فقط · GRAM)</h2>
+          <button type="button" class="btn" (click)="checkPortals()" [disabled]="portalsBusy()">
+            فحص الاتصال
+          </button>
+        </div>
+        @if (portalsStatus(); as ps) {
+          <div style="display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: center; margin-bottom: 0.75rem;">
+            <app-status-badge [value]="ps.connected ? 'CONNECTED' : 'DISCONNECTED'" />
+            <span class="mono" style="font-size: 0.8rem;">{{ ps.base_url }}</span>
+            <span class="badge badge-neutral">{{ ps.api_key_configured ? 'API Key مهيأ محلياً' : 'API Key غير مهيأ' }}</span>
+            @if (ps.error_message) {
+              <span style="color: var(--status-warning); font-size: 0.82rem;">
+                {{ ps.error_message | formatReason }}
+              </span>
+            }
+            @if (ps.connected && ps.usd_course) {
+              <span class="mono" style="font-size: 0.8rem;">1 GRAM ≈ \${{ ps.usd_course }} · Fee: {{ ps.withdrawal_fee }} GRAM</span>
+            }
+          </div>
+        }
+        @if (canWrite()) {
+          <form class="filters-bar" (ngSubmit)="syncPortals()" style="margin-bottom: 0;">
+            <div class="field">
+              <label>اسم المجموعة في Portals</label>
+              <input class="input" [(ngModel)]="portalsCollection" name="portalsCollection" placeholder="Plush Pepe" required />
+            </div>
+            <button type="submit" class="btn btn-primary" [disabled]="portalsBusy() || !portalsCollection.trim()">
+              {{ portalsBusy() ? 'جاري الجلب...' : 'جلب أسعار Portals (GET)' }}
+            </button>
+          </form>
+        }
+        @if (portalsError()) {
+          <div class="notice notice-danger" style="margin-top: 0.65rem; margin-bottom: 0;">{{ portalsError() }}</div>
+        }
+      </section>
+
       <section class="card" style="margin-bottom: 1.25rem;">
         <div class="card-header">
           <h2 class="card-title">حالة مصادر البيانات (Market Data Sources)</h2>
@@ -175,13 +215,30 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
 })
 export class MonitoringComponent implements OnInit {
   private readonly api = inject(MrktApiService);
+  private readonly auth = inject(AuthService);
   private readonly prefsService = inject(PreferencesService);
 
   readonly prefs = this.prefsService.prefs;
+  readonly canWrite = computed(() => this.auth.hasAnyRole(['ADMIN', 'OPERATOR']));
   readonly loading = signal(true);
   readonly error = signal<ApiErrorInfo | null>(null);
   readonly sources = signal<SourceStatusItem[]>([]);
   readonly runs = signal<IngestionRunItem[]>([]);
+  readonly portalsStatus = signal<{
+    api_key_configured: boolean;
+    base_url: string;
+    read_only: boolean;
+    connected: boolean;
+    error_code: string | null;
+    error_message: string | null;
+    commission: string | null;
+    withdrawal_fee: string | null;
+    usd_course: string | null;
+  } | null>(null);
+  readonly portalsBusy = signal(false);
+  readonly portalsError = signal<string | null>(null);
+
+  portalsCollection = 'Plush Pepe';
   readonly runsTotal = signal(0);
   readonly runsPage = signal(1);
   readonly pageSize = 15;
@@ -200,6 +257,7 @@ export class MonitoringComponent implements OnInit {
     this.error.set(null);
     forkJoin({
       sources: this.api.getMonitoringSources(),
+      portals: this.api.getPortalsStatus(),
       runs: this.api.getIngestionRuns({
         source_code: this.filterSource.trim() || undefined,
         status: this.filterStatus || undefined,
@@ -209,6 +267,7 @@ export class MonitoringComponent implements OnInit {
     }).subscribe({
       next: (res) => {
         this.sources.set(res.sources);
+        this.portalsStatus.set(res.portals);
         this.runs.set(res.runs.items);
         this.runsTotal.set(res.runs.total);
         this.loading.set(false);
@@ -216,6 +275,37 @@ export class MonitoringComponent implements OnInit {
       error: (err: ApiErrorInfo) => {
         this.error.set(err);
         this.loading.set(false);
+      },
+    });
+  }
+
+  checkPortals(): void {
+    this.portalsBusy.set(true);
+    this.portalsError.set(null);
+    this.api.getPortalsStatus().subscribe({
+      next: (ps) => {
+        this.portalsStatus.set(ps);
+        this.portalsBusy.set(false);
+      },
+      error: (err: ApiErrorInfo) => {
+        this.portalsError.set(err.detail || err.message);
+        this.portalsBusy.set(false);
+      },
+    });
+  }
+
+  syncPortals(): void {
+    if (!this.portalsCollection.trim()) return;
+    this.portalsBusy.set(true);
+    this.portalsError.set(null);
+    this.api.syncPortalsCollection(this.portalsCollection.trim()).subscribe({
+      next: () => {
+        this.portalsBusy.set(false);
+        this.load();
+      },
+      error: (err: ApiErrorInfo) => {
+        this.portalsError.set(err.detail || err.message);
+        this.portalsBusy.set(false);
       },
     });
   }

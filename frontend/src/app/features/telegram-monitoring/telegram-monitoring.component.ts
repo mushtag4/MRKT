@@ -24,7 +24,7 @@ import { StatusBadgeComponent } from '../../shared/components/status-badge.compo
       <div>
         <h1 class="page-title">مراقبة سوق Telegram</h1>
         <p class="page-subtitle">
-          مراقبة حية للقراءة فقط عبر MTProto (<span class="mono">payments.getResaleStarGifts</span>) — دون أي شراء أو تحويل
+          مراقبة حية للقراءة فقط لأسعار الهدايا — دون أي شراء أو تحويل
         </p>
       </div>
       <div style="display: flex; gap: 0.5rem; flex-wrap: wrap; align-items: center;">
