@@ -986,6 +986,23 @@ class TelegramMonitoringManager:
                         run_err = run.error_message
                         if run.status in {"FAILED", "PARTIAL"}:
                             page_status = run.status
+                        elif run.id is not None and (run.records_created > 0 or run.records_updated > 0):
+                            try:
+                                from app.modules.rules.engine import RuleEngineService
+
+                                with db.begin_nested():
+                                    RuleEngineService().evaluate_ingestion_run_matches(
+                                        db,
+                                        ingestion_run_id=run.id,
+                                        ttl_map=self._settings.source_freshness_ttl_seconds,
+                                        app_env=self._settings.app_env,
+                                        clock_skew_tolerance_seconds=self._settings.clock_skew_tolerance_seconds,
+                                        commit=False,
+                                    )
+                            except Exception:
+                                logging.getLogger(__name__).exception(
+                                    "Auto-matching failed for ingestion_run_id=%s", run.id
+                                )
 
                     p_received = len(batch.raw_records)
                     page_row = TelegramPollPage(

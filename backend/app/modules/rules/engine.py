@@ -9,11 +9,12 @@ from typing import Literal
 
 from sqlalchemy import and_, select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.modules.accounts.models import TelegramAccount
 from app.modules.execution.service import AccountAllocationService
-from app.modules.gifts.models import GiftIdentityModel
+from app.modules.gifts.models import GiftCollection, GiftIdentityModel
+from app.modules.listings.catalog_service import listing_matches_attribute_filters
 from app.modules.listings.models import MarketListing
 from app.modules.marketplaces.contracts import ListingStatus
 from app.modules.marketplaces.models import SourceStatus
@@ -56,6 +57,20 @@ OpportunityDecision = Literal[
 
 
 @dataclass(frozen=True, slots=True)
+class MatchRunSummary:
+    """Summary statistics returned by batch matching over active listings."""
+
+    checked: int
+    created: int
+    updated: int
+    approved: int
+    rejected: int
+    insufficient_data: int
+    errors: int
+    error_details: list[str]
+
+
+@dataclass(frozen=True, slots=True)
 class DryRunOpportunityView:
     """Serialized view of an opportunity evaluation and allocated Telegram account."""
 
@@ -78,13 +93,26 @@ class DryRunOpportunityView:
     reasons: list[str]
     is_test_mock: bool
     evaluated_at: datetime
+    collection: str | None = None
+    model: str | None = None
+    backdrop: str | None = None
+    symbol: str | None = None
+    gift_number: int | None = None
+    source_code: str | None = None
+    observed_at: datetime | None = None
+    telegram_emoji: str | None = None
 
 
 def _to_opportunity_view(
     row: DryRunOpportunity,
     rule_name: str,
     account: TelegramAccount | None,
+    listing: MarketListing | None = None,
 ) -> DryRunOpportunityView:
+    lst = listing if listing is not None else getattr(row, "listing", None)
+    ident = lst.gift_identity if lst is not None else None
+    col = ident.collection if ident is not None else None
+    src = lst.source if lst is not None else None
     return DryRunOpportunityView(
         id=row.id,
         rule_id=row.rule_id,
@@ -105,6 +133,14 @@ def _to_opportunity_view(
         reasons=json.loads(row.reasons_json),
         is_test_mock=row.is_test_mock,
         evaluated_at=ensure_utc(row.evaluated_at),
+        collection=col.name if col is not None else None,
+        model=ident.model if ident is not None else None,
+        backdrop=ident.backdrop if ident is not None else None,
+        symbol=ident.symbol if ident is not None else None,
+        gift_number=lst.gift_number if lst is not None else None,
+        source_code=src.code if src is not None else None,
+        observed_at=ensure_utc(lst.observed_at) if lst is not None else None,
+        telegram_emoji=col.telegram_emoji if col is not None else None,
     )
 
 
@@ -154,6 +190,71 @@ class RuleEngineService:
             )
         db.flush()
 
+    def _resolve_rule_criteria(
+        self,
+        db: Session,
+        *,
+        collection: str | None = None,
+        collection_id: int | None = None,
+        collection_ids: list[int] | None = None,
+        model: str | None = None,
+        backdrop: str | None = None,
+        symbol: str | None = None,
+        gift_number: int | None = None,
+        attribute_filters: dict[str, list[str]] | None = None,
+    ) -> tuple[str | None, str | None, str | None, str | None, int | None, str | None]:
+        """Resolve legacy columns and criteria_json consistently for create and update."""
+        resolved_collection_ids: list[int] = list(dict.fromkeys(collection_ids or []))
+        if collection_id is not None and collection_id not in resolved_collection_ids:
+            resolved_collection_ids.insert(0, collection_id)
+
+        resolved_collection = collection.strip() if collection and collection.strip() else None
+        if resolved_collection_ids:
+            col_names: list[str] = []
+            for cid in resolved_collection_ids:
+                col_obj = db.get(GiftCollection, cid)
+                if col_obj is None:
+                    raise ValueError(f"GiftCollection {cid} not found.")
+                col_names.append(col_obj.name)
+            if len(col_names) == 1:
+                resolved_collection = col_names[0]
+            elif not resolved_collection:
+                resolved_collection = ", ".join(col_names)[:128]
+
+        cleaned_attrs: dict[str, list[str]] = {}
+        for k, vals in (attribute_filters or {}).items():
+            clean_vals = [str(v).strip() for v in vals if str(v).strip()]
+            if clean_vals:
+                cleaned_attrs[str(k)] = list(dict.fromkeys(clean_vals))
+
+        eff_model = model.strip() if model and model.strip() else (
+            cleaned_attrs["Model"][0] if len(cleaned_attrs.get("Model", [])) == 1 else None
+        )
+        eff_backdrop = backdrop.strip() if backdrop and backdrop.strip() else (
+            cleaned_attrs["Backdrop"][0] if len(cleaned_attrs.get("Backdrop", [])) == 1 else None
+        )
+        eff_symbol = symbol.strip() if symbol and symbol.strip() else (
+            cleaned_attrs["Pattern"][0] if len(cleaned_attrs.get("Pattern", [])) == 1 else None
+        )
+        eff_gift_num = gift_number
+        if eff_gift_num is None and len(cleaned_attrs.get("num", [])) == 1 and cleaned_attrs["num"][0].isdigit():
+            eff_gift_num = int(cleaned_attrs["num"][0])
+
+        criteria_payload: str | None = None
+        if resolved_collection_ids or cleaned_attrs:
+            criteria_payload = json.dumps(
+                {"collection_ids": resolved_collection_ids, "attribute_filters": cleaned_attrs},
+                ensure_ascii=False,
+            )
+        return (
+            resolved_collection,
+            eff_model,
+            eff_backdrop,
+            eff_symbol,
+            eff_gift_num,
+            criteria_payload,
+        )
+
     def create_rule(
         self,
         db: Session,
@@ -167,10 +268,13 @@ class RuleEngineService:
         transaction_cost: Decimal = Decimal("0"),
         conversion_cost: Decimal = Decimal("0"),
         collection: str | None = None,
+        collection_id: int | None = None,
+        collection_ids: list[int] | None = None,
         model: str | None = None,
         backdrop: str | None = None,
         symbol: str | None = None,
         gift_number: int | None = None,
+        attribute_filters: dict[str, list[str]] | None = None,
         allowed_account_ids: list[int] | None = None,
         require_known_fees: bool = True,
         allow_mock: bool = False,
@@ -189,14 +293,34 @@ class RuleEngineService:
         if gift_number is not None and gift_number <= 0:
             raise ValueError("gift_number must be positive.")
 
+        (
+            resolved_collection,
+            eff_model,
+            eff_backdrop,
+            eff_symbol,
+            eff_gift_num,
+            criteria_payload,
+        ) = self._resolve_rule_criteria(
+            db,
+            collection=collection,
+            collection_id=collection_id,
+            collection_ids=collection_ids,
+            model=model,
+            backdrop=backdrop,
+            symbol=symbol,
+            gift_number=gift_number,
+            attribute_filters=attribute_filters,
+        )
+
         rule = BuyRule(
             owner_user_id=resolved_owner,
             name=name.strip(),
-            collection=collection.strip() if collection else None,
-            model=model.strip() if model else None,
-            backdrop=backdrop.strip() if backdrop else None,
-            symbol=symbol.strip() if symbol else None,
-            gift_number=gift_number,
+            collection=resolved_collection,
+            model=eff_model,
+            backdrop=eff_backdrop,
+            symbol=eff_symbol,
+            gift_number=eff_gift_num,
+            criteria_json=criteria_payload,
             currency=normalized_currency,
             max_buy_price=max_buy_price,
             min_discount_pct=min_discount_pct,
@@ -229,7 +353,15 @@ class RuleEngineService:
         rule_id: int,
         *,
         name: str | None = None,
+        currency: str | None = None,
+        collection: str | None = None,
+        collection_id: int | None = None,
+        collection_ids: list[int] | None = None,
+        model: str | None = None,
+        backdrop: str | None = None,
+        symbol: str | None = None,
         gift_number: int | None = None,
+        attribute_filters: dict[str, list[str]] | None = None,
         allowed_account_ids: list[int] | None = None,
         max_buy_price: Decimal | None = None,
         min_discount_pct: Decimal | None = None,
@@ -255,9 +387,49 @@ class RuleEngineService:
             raise PermissionDeniedError("Cannot modify another user's BuyRule.")
         if name is not None:
             rule.name = name.strip()
-        if gift_number is not None:
-            if gift_number <= 0:
-                raise ValueError("gift_number must be positive.")
+        if currency is not None:
+            rule.currency = validate_supported_currency(currency)
+        if gift_number is not None and gift_number <= 0:
+            raise ValueError("gift_number must be positive.")
+
+        criteria_updated = any(
+            x is not None
+            for x in (
+                collection,
+                collection_id,
+                collection_ids,
+                model,
+                backdrop,
+                symbol,
+                attribute_filters,
+            )
+        )
+        if criteria_updated:
+            (
+                resolved_collection,
+                eff_model,
+                eff_backdrop,
+                eff_symbol,
+                eff_gift_num,
+                criteria_payload,
+            ) = self._resolve_rule_criteria(
+                db,
+                collection=collection,
+                collection_id=collection_id,
+                collection_ids=collection_ids,
+                model=model,
+                backdrop=backdrop,
+                symbol=symbol,
+                gift_number=gift_number,
+                attribute_filters=attribute_filters,
+            )
+            rule.collection = resolved_collection
+            rule.model = eff_model
+            rule.backdrop = eff_backdrop
+            rule.symbol = eff_symbol
+            rule.gift_number = eff_gift_num
+            rule.criteria_json = criteria_payload
+        elif gift_number is not None:
             rule.gift_number = gift_number
         if max_buy_price is not None:
             if max_buy_price <= Decimal("0"):
@@ -313,7 +485,7 @@ class RuleEngineService:
         is_admin: bool = True,
         commit: bool = True,
     ) -> BuyRule | None:
-        """Clone an existing BuyRule safely with its allowed accounts, inactive state, and zero history."""
+        """Clone an existing BuyRule safely with its allowed accounts, criteria_json, inactive state, and zero history."""
         source = db.scalar(
             select(BuyRule)
             .options(joinedload(BuyRule.account_links))
@@ -332,6 +504,7 @@ class RuleEngineService:
             backdrop=source.backdrop,
             symbol=source.symbol,
             gift_number=source.gift_number,
+            criteria_json=source.criteria_json,
             currency=source.currency,
             max_buy_price=source.max_buy_price,
             min_discount_pct=source.min_discount_pct,
@@ -414,7 +587,9 @@ class RuleEngineService:
         is_admin: bool = True,
     ) -> list[BuyRule]:
         stmt = select(BuyRule).options(
-            joinedload(BuyRule.account_links).joinedload(BuyRuleAccount.account)
+            joinedload(BuyRule.account_links)
+            .joinedload(BuyRuleAccount.account)
+            .selectinload(TelegramAccount.balances)
         )
         if not is_admin:
             if owner_user_id is None:
@@ -437,6 +612,7 @@ class RuleEngineService:
         actor_user_id: int | None = None,
         is_admin: bool = True,
         persist: bool = True,
+        upsert_non_approved: bool = False,
         commit: bool = True,
     ) -> DryRunOpportunityView:
         """Evaluate a listing against a BuyRule and run Automatic Account Allocation."""
@@ -543,49 +719,85 @@ class RuleEngineService:
                 now=now_utc,
                 fx_rate=fx_rate,
             )
-            if cmp is None or cmp.status != "COMPARABLE" or cmp.reference_listing is None or cmp.reference_price is None:
-                if cmp is not None and cmp.status == "CURRENCY_MISMATCH":
-                    decision = "REJECTED_CURRENCY"
-                    reasons.append("Cross-market reference exists only in a different currency without verified conversion.")
-                else:
-                    decision = "INSUFFICIENT_DATA"
-                    reasons.append(
-                        f"No comparable cross-market reference available (status={cmp.status if cmp else 'NONE'})."
-                    )
-            elif known_fees is None:
+            has_comparable_ref = (
+                cmp is not None
+                and cmp.status == "COMPARABLE"
+                and cmp.reference_listing is not None
+                and cmp.reference_price is not None
+            )
+            min_roi_required = rule.min_roi_pct or Decimal("0.00")
+            requires_ref = (
+                rule.min_discount_pct > Decimal("0")
+                or rule.min_expected_profit > Decimal("0")
+                or min_roi_required > Decimal("0")
+            )
+            requires_profit_calc = (
+                rule.min_expected_profit > Decimal("0")
+                or min_roi_required > Decimal("0")
+            )
+
+            if cmp is not None and cmp.status == "CURRENCY_MISMATCH":
+                decision = "REJECTED_CURRENCY"
+                reasons.append("Cross-market reference exists only in a different currency without verified conversion.")
+            elif not has_comparable_ref and requires_ref:
                 decision = "INSUFFICIENT_DATA"
-                reasons.append("Known fees are unavailable; profitability is incomplete.")
+                reasons.append(
+                    f"No comparable cross-market reference available for discount/profit/ROI evaluation (status={cmp.status if cmp else 'NONE'})."
+                )
+            elif known_fees is None and rule.require_known_fees:
+                decision = "INSUFFICIENT_DATA"
+                reasons.append("Known fees are unavailable and rule.require_known_fees=True; profitability is incomplete.")
+            elif known_fees is None and requires_profit_calc:
+                decision = "INSUFFICIENT_DATA"
+                reasons.append("Known fees are unavailable; expected net profit and ROI cannot be confirmed.")
             else:
-                ref_listing_id = cmp.reference_listing.id
-                ref_price = cmp.reference_price
-                price_diff = ref_price - listing.price
-                discount_pct = quantize_percent((price_diff / ref_price) * Decimal("100"))
-                total_cost = (
+                if has_comparable_ref:
+                    ref_listing_id = cmp.reference_listing.id  # type: ignore[union-attr]
+                    ref_price = cmp.reference_price
+                    price_diff = ref_price - listing.price
+                    discount_pct = quantize_percent((price_diff / ref_price) * Decimal("100"))
+                else:
+                    reasons.append(
+                        f"No comparable cross-market reference available (status={cmp.status if cmp else 'NONE'}); evaluated on max_buy_price only."
+                    )
+
+                if known_fees is None:
+                    reasons.append(
+                        "Known fees are unavailable (require_known_fees=False); net profit and ROI left NULL."
+                    )
+                elif has_comparable_ref and ref_price is not None:
+                    total_cost_with_fees = (
+                        listing.price
+                        + known_fees
+                        + (rule.transaction_cost or Decimal("0"))
+                        + (rule.conversion_cost or Decimal("0"))
+                    )
+                    expected_net_profit = ref_price - total_cost_with_fees
+                    expected_roi_pct = quantize_percent((expected_net_profit / total_cost_with_fees) * Decimal("100"))
+
+                required_account_cost = (
                     listing.price
-                    + known_fees
+                    + (known_fees if known_fees is not None else Decimal("0"))
                     + (rule.transaction_cost or Decimal("0"))
                     + (rule.conversion_cost or Decimal("0"))
                 )
-                expected_net_profit = ref_price - total_cost
-                expected_roi_pct = quantize_percent((expected_net_profit / total_cost) * Decimal("100"))
-                min_roi_required = rule.min_roi_pct or Decimal("0.00")
 
                 if listing.price > rule.max_buy_price:
                     decision = "REJECTED_PRICE_LIMIT"
                     reasons.append(
                         f"Candidate price {listing.price} exceeds max_buy_price {rule.max_buy_price}."
                     )
-                elif discount_pct < rule.min_discount_pct:
+                elif has_comparable_ref and discount_pct is not None and discount_pct < rule.min_discount_pct:
                     decision = "REJECTED_DISCOUNT"
                     reasons.append(
                         f"Discount {discount_pct}% is below min_discount_pct {rule.min_discount_pct}%."
                     )
-                elif expected_net_profit < rule.min_expected_profit:
+                elif expected_net_profit is not None and expected_net_profit < rule.min_expected_profit:
                     decision = "REJECTED_PROFIT"
                     reasons.append(
                         f"Expected net profit {expected_net_profit} is below min_expected_profit {rule.min_expected_profit}."
                     )
-                elif expected_roi_pct < min_roi_required:
+                elif expected_roi_pct is not None and expected_roi_pct < min_roi_required:
                     decision = "REJECTED_ROI"
                     reasons.append(
                         f"Expected ROI {expected_roi_pct}% is below min_roi_pct {min_roi_required}%."
@@ -595,7 +807,7 @@ class RuleEngineService:
                         db,
                         rule=rule,
                         required_currency=listing.currency,
-                        required_total_cost=total_cost,
+                        required_total_cost=required_account_cost,
                         listing_id=listing.id,
                         lock_rows=False,
                     )
@@ -606,7 +818,7 @@ class RuleEngineService:
                         selected_account = alloc.account
                         decision = "APPROVED_FOR_DRY_RUN"
                         reasons.append(
-                            f"Approved for execution: price={listing.price}, ref={ref_price}, discount={discount_pct}%, net_profit={expected_net_profit}."
+                            f"Approved for execution: price={listing.price}, ref={ref_price}, discount={discount_pct}, net_profit={expected_net_profit}."
                         )
                         reasons.extend(alloc.reasons)
 
@@ -631,6 +843,14 @@ class RuleEngineService:
                 reasons=reasons,
                 is_test_mock=listing.is_test_mock,
                 evaluated_at=now_utc,
+                collection=listing.gift_identity.collection.name if listing.gift_identity else None,
+                model=listing.gift_identity.model if listing.gift_identity else None,
+                backdrop=listing.gift_identity.backdrop if listing.gift_identity else None,
+                symbol=listing.gift_identity.symbol if listing.gift_identity else None,
+                gift_number=listing.gift_number,
+                source_code=listing.source.code if listing.source else None,
+                observed_at=ensure_utc(listing.observed_at),
+                telegram_emoji=listing.gift_identity.collection.telegram_emoji if listing.gift_identity and listing.gift_identity.collection else None,
             )
 
         if decision == "APPROVED_FOR_DRY_RUN":
@@ -683,32 +903,272 @@ class RuleEngineService:
                 db.add(record)
                 db.flush()
         else:
-            record = DryRunOpportunity(
-                owner_user_id=rule.owner_user_id,
-                rule_id=rule.id,
-                listing_id=listing.id,
-                reference_listing_id=ref_listing_id,
-                selected_account_id=None,
-                decision=decision,
-                currency=listing.currency,
-                candidate_price=listing.price,
-                reference_price=ref_price,
-                price_diff=price_diff,
-                discount_pct=discount_pct,
-                known_fees=known_fees,
-                expected_net_profit=expected_net_profit,
-                expected_roi_pct=expected_roi_pct,
-                reasons_json=json.dumps(reasons),
-                is_test_mock=listing.is_test_mock,
-                evaluated_at=now_utc,
+            existing_non_approved = (
+                db.scalar(
+                    select(DryRunOpportunity)
+                    .where(
+                        DryRunOpportunity.rule_id == rule.id,
+                        DryRunOpportunity.listing_id == listing.id,
+                        DryRunOpportunity.decision != "APPROVED_FOR_DRY_RUN",
+                    )
+                    .order_by(DryRunOpportunity.id.desc())
+                )
+                if upsert_non_approved
+                else None
             )
-            db.add(record)
+            if existing_non_approved is not None:
+                existing_non_approved.reference_listing_id = ref_listing_id
+                existing_non_approved.selected_account_id = None
+                existing_non_approved.decision = decision
+                existing_non_approved.currency = listing.currency
+                existing_non_approved.candidate_price = listing.price
+                existing_non_approved.reference_price = ref_price
+                existing_non_approved.price_diff = price_diff
+                existing_non_approved.discount_pct = discount_pct
+                existing_non_approved.known_fees = known_fees
+                existing_non_approved.expected_net_profit = expected_net_profit
+                existing_non_approved.expected_roi_pct = expected_roi_pct
+                existing_non_approved.reasons_json = json.dumps(reasons)
+                existing_non_approved.evaluated_at = now_utc
+                record = existing_non_approved
+            else:
+                record = DryRunOpportunity(
+                    owner_user_id=rule.owner_user_id,
+                    rule_id=rule.id,
+                    listing_id=listing.id,
+                    reference_listing_id=ref_listing_id,
+                    selected_account_id=None,
+                    decision=decision,
+                    currency=listing.currency,
+                    candidate_price=listing.price,
+                    reference_price=ref_price,
+                    price_diff=price_diff,
+                    discount_pct=discount_pct,
+                    known_fees=known_fees,
+                    expected_net_profit=expected_net_profit,
+                    expected_roi_pct=expected_roi_pct,
+                    reasons_json=json.dumps(reasons),
+                    is_test_mock=listing.is_test_mock,
+                    evaluated_at=now_utc,
+                )
+                db.add(record)
             db.flush()
 
         if commit:
             db.commit()
             db.refresh(record)
-        return _to_opportunity_view(record, rule.name, selected_account)
+        return _to_opportunity_view(record, rule.name, selected_account, listing)
+
+    def evaluate_ingestion_run_matches(
+        self,
+        db: Session,
+        *,
+        ingestion_run_id: int,
+        ttl_map: Mapping[str, int],
+        app_env: str = "development",
+        clock_skew_tolerance_seconds: int = 0,
+        now: datetime | None = None,
+        commit: bool = True,
+    ) -> list[DryRunOpportunityView]:
+        """Automatically match newly ingested real listings against active BuyRules without duplicates."""
+        listings = list(
+            db.scalars(
+                select(MarketListing)
+                .where(
+                    MarketListing.last_ingestion_run_id == ingestion_run_id,
+                    MarketListing.is_test_mock.is_(False),
+                    MarketListing.status == ListingStatus.ACTIVE.value,
+                )
+                .options(
+                    joinedload(MarketListing.source),
+                    joinedload(MarketListing.gift_identity).joinedload(GiftIdentityModel.collection),
+                )
+            ).all()
+        )
+        if not listings:
+            return []
+
+        rules = list(
+            db.scalars(
+                select(BuyRule)
+                .options(joinedload(BuyRule.account_links).joinedload(BuyRuleAccount.account))
+                .where(BuyRule.is_active.is_(True), BuyRule.allow_mock.is_(False))
+            )
+            .unique()
+            .all()
+        )
+        if not rules:
+            return []
+
+        results: list[DryRunOpportunityView] = []
+        for listing in listings:
+            for rule in rules:
+                if not self._matches_rule_attributes(rule, listing):
+                    continue
+                already_approved = db.scalar(
+                    select(DryRunOpportunity.id).where(
+                        DryRunOpportunity.rule_id == rule.id,
+                        DryRunOpportunity.listing_id == listing.id,
+                        DryRunOpportunity.decision == "APPROVED_FOR_DRY_RUN",
+                    )
+                )
+                if already_approved is not None:
+                    continue
+                view = self.evaluate_opportunity(
+                    db,
+                    rule_id=rule.id,
+                    listing_id=listing.id,
+                    include_mock=False,
+                    app_env=app_env,
+                    ttl_map=ttl_map,
+                    clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
+                    now=now,
+                    persist=True,
+                    upsert_non_approved=True,
+                    commit=False,
+                )
+                results.append(view)
+
+        if commit:
+            db.commit()
+        return results
+
+    def match_active_listings(
+        self,
+        db: Session,
+        *,
+        rule_id: int | None = None,
+        source_code: str | None = None,
+        include_mock: bool = False,
+        app_env: str = "development",
+        ttl_map: Mapping[str, int] | None = None,
+        clock_skew_tolerance_seconds: int = 0,
+        now: datetime | None = None,
+        actor_user_id: int | None = None,
+        is_admin: bool = True,
+        commit: bool = True,
+    ) -> MatchRunSummary:
+        """Evaluate active listings against active BuyRules safely without creating duplicates."""
+        validate_mock_inclusion(include_mock, app_env)
+        now_utc = ensure_utc(now or datetime.now(timezone.utc))
+        effective_ttl = ttl_map or {}
+
+        rule_stmt = select(BuyRule).options(
+            joinedload(BuyRule.account_links).joinedload(BuyRuleAccount.account)
+        ).where(BuyRule.is_active.is_(True))
+        if rule_id is not None:
+            rule_stmt = rule_stmt.where(BuyRule.id == rule_id)
+        if not is_admin:
+            if actor_user_id is None:
+                return MatchRunSummary(0, 0, 0, 0, 0, 0, 0, [])
+            rule_stmt = rule_stmt.where(BuyRule.owner_user_id == actor_user_id)
+        if not include_mock:
+            rule_stmt = rule_stmt.where(BuyRule.allow_mock.is_(False))
+        rules = list(db.scalars(rule_stmt.order_by(BuyRule.id.asc())).unique().all())
+        if rule_id is not None and not rules:
+            existing_rule = db.get(BuyRule, rule_id)
+            if existing_rule is None:
+                raise ValueError(f"BuyRule {rule_id} not found.")
+            if not is_admin and actor_user_id is not None and existing_rule.owner_user_id != actor_user_id:
+                raise PermissionDeniedError("Cannot match another user's BuyRule.")
+            return MatchRunSummary(0, 0, 0, 0, 0, 0, 0, [])
+        if not rules:
+            return MatchRunSummary(0, 0, 0, 0, 0, 0, 0, [])
+
+        listing_stmt = (
+            select(MarketListing)
+            .join(MarketListing.source)
+            .where(
+                MarketListing.status == ListingStatus.ACTIVE.value,
+                build_mock_filter(MarketListing.is_test_mock, include_mock),
+            )
+            .options(
+                joinedload(MarketListing.source),
+                joinedload(MarketListing.gift_identity).joinedload(GiftIdentityModel.collection),
+            )
+            .order_by(MarketListing.id.asc())
+        )
+        if source_code and source_code.strip():
+            listing_stmt = listing_stmt.where(MarketListing.source.has(code=source_code.strip()))
+        listings = list(db.scalars(listing_stmt).unique().all())
+
+        checked = 0
+        created = 0
+        updated = 0
+        approved = 0
+        rejected = 0
+        insufficient_data = 0
+        errors = 0
+        error_details: list[str] = []
+
+        for listing in listings:
+            for rule in rules:
+                if listing.is_test_mock and not rule.allow_mock:
+                    continue
+                if not self._matches_rule_attributes(rule, listing):
+                    continue
+                already_approved = db.scalar(
+                    select(DryRunOpportunity.id).where(
+                        DryRunOpportunity.rule_id == rule.id,
+                        DryRunOpportunity.listing_id == listing.id,
+                        DryRunOpportunity.decision == "APPROVED_FOR_DRY_RUN",
+                    )
+                )
+                if already_approved is not None:
+                    continue
+
+                checked += 1
+                had_non_approved = db.scalar(
+                    select(DryRunOpportunity.id).where(
+                        DryRunOpportunity.rule_id == rule.id,
+                        DryRunOpportunity.listing_id == listing.id,
+                        DryRunOpportunity.decision != "APPROVED_FOR_DRY_RUN",
+                    )
+                ) is not None
+
+                try:
+                    with db.begin_nested():
+                        view = self.evaluate_opportunity(
+                            db,
+                            rule_id=rule.id,
+                            listing_id=listing.id,
+                            include_mock=include_mock,
+                            app_env=app_env,
+                            ttl_map=effective_ttl,
+                            clock_skew_tolerance_seconds=clock_skew_tolerance_seconds,
+                            now=now_utc,
+                            actor_user_id=actor_user_id,
+                            is_admin=is_admin,
+                            persist=True,
+                            upsert_non_approved=True,
+                            commit=False,
+                        )
+                    if had_non_approved:
+                        updated += 1
+                    else:
+                        created += 1
+                    if view.decision == "APPROVED_FOR_DRY_RUN":
+                        approved += 1
+                    elif view.decision == "INSUFFICIENT_DATA":
+                        insufficient_data += 1
+                    else:
+                        rejected += 1
+                except Exception as exc:
+                    errors += 1
+                    error_details.append(f"rule={rule.id}, listing={listing.id}: {exc}")
+
+        if commit:
+            db.commit()
+        return MatchRunSummary(
+            checked=checked,
+            created=created,
+            updated=updated,
+            approved=approved,
+            rejected=rejected,
+            insufficient_data=insufficient_data,
+            errors=errors,
+            error_details=error_details[:20],
+        )
 
     def list_opportunities(
         self,
@@ -744,21 +1204,38 @@ class RuleEngineService:
             .options(
                 joinedload(DryRunOpportunity.rule),
                 joinedload(DryRunOpportunity.selected_account),
+                joinedload(DryRunOpportunity.listing).joinedload(MarketListing.source),
+                joinedload(DryRunOpportunity.listing)
+                .joinedload(MarketListing.gift_identity)
+                .joinedload(GiftIdentityModel.collection),
             )
             .where(and_(*conditions))
             .order_by(DryRunOpportunity.evaluated_at.desc(), DryRunOpportunity.id.desc())
         )
-        rows = list(db.scalars(stmt).all())
+        rows = list(db.scalars(stmt).unique().all())
         total = len(rows)
         start = (page - 1) * page_size
         page_rows = rows[start : start + page_size]
         return [
-            _to_opportunity_view(r, r.rule.name, r.selected_account) for r in page_rows
+            _to_opportunity_view(r, r.rule.name, r.selected_account, r.listing) for r in page_rows
         ], total
 
     @staticmethod
     def _matches_rule_attributes(rule: BuyRule, listing: MarketListing) -> bool:
         identity = listing.gift_identity
+        if rule.criteria_json:
+            try:
+                criteria = json.loads(rule.criteria_json)
+                col_ids = criteria.get("collection_ids") or []
+                if col_ids and identity.collection_id not in col_ids:
+                    return False
+                attr_filters = criteria.get("attribute_filters") or {}
+                if attr_filters and not listing_matches_attribute_filters(listing, attr_filters):
+                    return False
+                return True
+            except ValueError:
+                pass
+
         if rule.collection and identity.collection.name != rule.collection:
             return False
         if rule.model and identity.model != rule.model:

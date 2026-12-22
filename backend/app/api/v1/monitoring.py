@@ -2,13 +2,23 @@
 
 from datetime import datetime
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, status as http_status
+from pydantic import BaseModel, Field
+from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import get_settings
 from app.core.database import get_db
-from app.modules.auth.dependencies import require_roles
+from app.modules.auth.audit import AuditService
+from app.modules.auth.dependencies import get_client_ip, require_roles
+from app.modules.marketplaces.adapters.portals import (
+    PortalsAdapter,
+    PortalsApiError,
+    PortalsAuthError,
+    PortalsRateLimitError,
+)
+from app.modules.marketplaces.ingestion import MarketDataIngestionService
+from app.modules.marketplaces.models import MarketDataSource, SourceStatus
 from app.modules.marketplaces.monitoring_service import MonitoringQueryService
 from app.modules.users.models import User
 
@@ -182,4 +192,139 @@ def get_ingestion_runs(
         total=res.total,
         page=res.page,
         page_size=res.page_size,
+    )
+
+
+class PortalsStatusSchema(BaseModel):
+    api_key_configured: bool
+    base_url: str
+    read_only: bool = True
+    connected: bool
+    error_code: str | None = None
+    error_message: str | None = None
+    commission: str | None = None
+    withdrawal_fee: str | None = None
+    usd_course: str | None = None
+
+
+class PortalsSyncRequestSchema(BaseModel):
+    collection: str = Field(..., min_length=1, max_length=128)
+    limit: int = Field(default=50, ge=1, le=100)
+    max_pages: int = Field(default=5, ge=1, le=20)
+
+
+@router.get("/portals/status", response_model=PortalsStatusSchema)
+def get_portals_status(
+    _: User = Depends(require_roles("ADMIN", "OPERATOR", "ANALYST")),
+) -> PortalsStatusSchema:
+    """Check Portals Partner API connectivity via GET /partners/market/config (never exposes API key)."""
+    settings = get_settings()
+    configured = bool((settings.portals_partner_api_key or "").strip())
+    if not configured:
+        return PortalsStatusSchema(
+            api_key_configured=False,
+            base_url=settings.portals_base_url,
+            connected=False,
+            error_code="PARTNER_KEY_MISSING",
+            error_message="PORTALS_PARTNER_API_KEY is not configured.",
+        )
+    adapter = PortalsAdapter()
+    try:
+        cfg = adapter.check_connection()
+        return PortalsStatusSchema(
+            api_key_configured=True,
+            base_url=settings.portals_base_url,
+            connected=True,
+            commission=str(cfg.get("commission")) if cfg.get("commission") is not None else None,
+            withdrawal_fee=str(cfg.get("withdrawal_fee")) if cfg.get("withdrawal_fee") is not None else None,
+            usd_course=str(cfg.get("usd_course")) if cfg.get("usd_course") is not None else None,
+        )
+    except PortalsApiError as exc:
+        return PortalsStatusSchema(
+            api_key_configured=True,
+            base_url=settings.portals_base_url,
+            connected=False,
+            error_code=exc.error_code,
+            error_message=str(exc),
+        )
+
+
+@router.post("/portals/sync", response_model=IngestionRunSchema)
+def sync_portals_collection(
+    payload: PortalsSyncRequestSchema,
+    request: Request,
+    current_user: User = Depends(require_roles("ADMIN", "OPERATOR")),
+    db: Session = Depends(get_db),
+) -> IngestionRunSchema:
+    """Run a read-only GET ingestion cycle from Portals for a collection (GRAM currency)."""
+    source = db.scalar(select(MarketDataSource).where(MarketDataSource.code == "portals"))
+    if source is None:
+        source = MarketDataSource(
+            code="portals",
+            name="Portals",
+            status=SourceStatus.ENABLED.value,
+            is_read_only=True,
+            is_enabled=True,
+        )
+        db.add(source)
+        db.commit()
+        db.refresh(source)
+
+    adapter = PortalsAdapter(page_limit=payload.limit, max_pages=payload.max_pages)
+    try:
+        run = MarketDataIngestionService().ingest_from_adapter(
+            db=db,
+            source_code="portals",
+            adapter=adapter,
+            collection=payload.collection.strip(),
+            allow_mock=False,
+            commit=True,
+        )
+    except PortalsAuthError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY,
+            detail=f"Portals auth/subscription error ({exc.error_code or exc.status_code}): {exc}",
+        ) from exc
+    except PortalsRateLimitError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_429_TOO_MANY_REQUESTS,
+            detail=str(exc),
+        ) from exc
+    except PortalsApiError as exc:
+        raise HTTPException(
+            status_code=http_status.HTTP_502_BAD_GATEWAY,
+            detail=str(exc),
+        ) from exc
+
+    AuditService.log_event(
+        db,
+        actor_user_id=current_user.id,
+        action="PORTALS_SYNC_RUN",
+        status="SUCCESS" if run.status == "SUCCEEDED" else "FAILURE",
+        target_type="market_data_source",
+        target_id="portals",
+        ip_address=get_client_ip(request),
+        details={
+            "collection": payload.collection.strip(),
+            "run_id": run.id,
+            "records_accepted": run.records_accepted,
+            "records_created": run.records_created,
+            "records_updated": run.records_updated,
+        },
+    )
+    db.commit()
+    return IngestionRunSchema(
+        id=run.id,
+        source_code="portals",
+        status=run.status,
+        started_at=run.started_at,
+        finished_at=run.finished_at,
+        records_received=run.records_received,
+        records_accepted=run.records_accepted,
+        records_rejected=run.records_rejected,
+        records_created=run.records_created,
+        records_updated=run.records_updated,
+        observations_recorded=run.observations_recorded,
+        error_message=run.error_message,
+        is_test_mock=run.is_test_mock,
     )

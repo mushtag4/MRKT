@@ -67,11 +67,115 @@ def parse_tl_resell_amounts(resell_amount: Any) -> list[tuple[Decimal, str]]:
     return parsed
 
 
-def parse_tl_gift_attributes(attributes: Any) -> dict[str, str | None]:
-    """Extract canonical Model / Backdrop / Pattern(Symbol) names from `StarGiftAttribute` list.
+def _int_color_to_hex(color_int: Any) -> str | None:
+    if isinstance(color_int, int) and not isinstance(color_int, bool):
+        return f"#{color_int & 0xFFFFFF:06x}"
+    return None
 
-    Missing attributes strictly stay `None` — never fabricated.
-    """
+
+def _extract_document_emoji(doc: Any) -> str | None:
+    for attr in getattr(doc, "attributes", None) or []:
+        if type(attr).__name__ == "DocumentAttributeSticker":
+            alt = getattr(attr, "alt", None)
+            if isinstance(alt, str) and alt.strip():
+                return alt.strip()
+    return None
+
+
+def extract_tl_gift_attributes(gift: Any) -> tuple[dict[str, str | None], list[dict[str, Any]], str | None]:
+    """Extract canonical Model/Backdrop/Pattern AND full dynamic Telegram attributes list."""
+    model: str | None = None
+    backdrop: str | None = None
+    symbol: str | None = None
+    gift_emoji: str | None = None
+    extracted: list[dict[str, Any]] = []
+
+    attributes = getattr(gift, "attributes", None) or []
+    for attr in attributes:
+        cls_name = type(attr).__name__
+        rarity_obj = getattr(attr, "rarity", None)
+        rarity_permille = getattr(rarity_obj, "permille", None) if rarity_obj is not None else None
+
+        if cls_name == "StarGiftAttributeModel":
+            name = getattr(attr, "name", None)
+            if isinstance(name, str) and name.strip():
+                clean = name.strip()
+                model = clean
+                doc = getattr(attr, "document", None)
+                emoji = _extract_document_emoji(doc)
+                if gift_emoji is None and emoji:
+                    gift_emoji = emoji
+                extracted.append(
+                    {
+                        "key": "Model",
+                        "tl_type": cls_name,
+                        "value": clean,
+                        "telegram_id": getattr(doc, "id", None),
+                        "emoji": emoji,
+                        "rarity_permille": rarity_permille,
+                    }
+                )
+        elif cls_name == "StarGiftAttributeBackdrop":
+            name = getattr(attr, "name", None)
+            if isinstance(name, str) and name.strip():
+                clean = name.strip()
+                backdrop = clean
+                extracted.append(
+                    {
+                        "key": "Backdrop",
+                        "tl_type": cls_name,
+                        "value": clean,
+                        "telegram_id": getattr(attr, "backdrop_id", None),
+                        "center_color": _int_color_to_hex(getattr(attr, "center_color", None)),
+                        "edge_color": _int_color_to_hex(getattr(attr, "edge_color", None)),
+                        "pattern_color": _int_color_to_hex(getattr(attr, "pattern_color", None)),
+                        "text_color": _int_color_to_hex(getattr(attr, "text_color", None)),
+                        "rarity_permille": rarity_permille,
+                    }
+                )
+        elif cls_name == "StarGiftAttributePattern":
+            name = getattr(attr, "name", None)
+            if isinstance(name, str) and name.strip():
+                clean = name.strip()
+                symbol = clean
+                doc = getattr(attr, "document", None)
+                emoji = _extract_document_emoji(doc)
+                extracted.append(
+                    {
+                        "key": "Pattern",
+                        "tl_type": cls_name,
+                        "value": clean,
+                        "telegram_id": getattr(doc, "id", None),
+                        "emoji": emoji,
+                        "rarity_permille": rarity_permille,
+                    }
+                )
+        elif cls_name == "StarGiftAttributeOriginalDetails":
+            extracted.append(
+                {
+                    "key": "OriginalDetails",
+                    "tl_type": cls_name,
+                    "value": "present",
+                    "date": getattr(attr, "date", None).isoformat() if getattr(attr, "date", None) else None,
+                }
+            )
+
+    for bool_key in ("resale_ton_only", "crafted", "require_premium", "theme_available"):
+        val = getattr(gift, bool_key, None)
+        if val is not None:
+            extracted.append(
+                {
+                    "key": bool_key,
+                    "tl_type": "StarGiftUnique",
+                    "value": "true" if bool(val) else "false",
+                }
+            )
+
+    return {"model": model, "backdrop": backdrop, "symbol": symbol}, extracted, gift_emoji
+
+
+def parse_tl_gift_attributes(attributes: Any) -> dict[str, str | None]:
+    """Extract canonical Model / Backdrop / Pattern(Symbol) names from `StarGiftAttribute` list."""
     model: str | None = None
     backdrop: str | None = None
     symbol: str | None = None
@@ -141,7 +245,7 @@ def parse_tl_star_gift_to_listing(
     crafted = bool(getattr(gift, "crafted", False))
     resale_ton_only = bool(getattr(gift, "resale_ton_only", False))
 
-    attrs = parse_tl_gift_attributes(getattr(gift, "attributes", None))
+    attrs, raw_attributes, gift_emoji = extract_tl_gift_attributes(gift)
     amounts = parse_tl_resell_amounts(getattr(gift, "resell_amount", None))
 
     raw_metadata: dict[str, Any] = {
@@ -205,6 +309,9 @@ def parse_tl_star_gift_to_listing(
         observed_at=obs_utc,
         status=status,
         is_test_mock=False,
+        telegram_gift_id=int(raw_gift_id) if isinstance(raw_gift_id, int) and not isinstance(raw_gift_id, bool) else None,
+        telegram_emoji=gift_emoji,
+        raw_attributes=raw_attributes,
     )
     return dto, raw_metadata
 

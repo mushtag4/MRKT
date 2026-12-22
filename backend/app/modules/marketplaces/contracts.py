@@ -103,6 +103,9 @@ class MarketListingDTO:
     fees: Decimal | None = None
     expires_at: datetime | None = None
     is_test_mock: bool = False
+    telegram_gift_id: int | None = None
+    telegram_emoji: str | None = None
+    raw_attributes: list[dict[str, object]] | None = None
 
     def __post_init__(self) -> None:
         if not self.market.strip() or not self.listing_id.strip():

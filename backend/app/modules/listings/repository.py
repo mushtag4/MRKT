@@ -2,6 +2,7 @@
 
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
+import json
 import re
 from typing import Literal
 
@@ -95,6 +96,11 @@ def upsert_listing_detailed(
       PriceObservation ONLY when price, currency, or status changes.
     """
     identity = get_or_create_gift_identity(db, dto.gift)
+    if dto.telegram_gift_id is not None and identity.collection.telegram_gift_id != dto.telegram_gift_id:
+        identity.collection.telegram_gift_id = dto.telegram_gift_id
+    if dto.telegram_emoji and identity.collection.telegram_emoji != dto.telegram_emoji:
+        identity.collection.telegram_emoji = dto.telegram_emoji
+    attrs_json = json.dumps(dto.raw_attributes, ensure_ascii=False) if dto.raw_attributes is not None else None
 
     listing = db.scalar(
         select(MarketListing).where(
@@ -116,6 +122,7 @@ def upsert_listing_detailed(
             expires_at=dto.expires_at,
             last_ingestion_run_id=ingestion_run_id,
             is_test_mock=dto.is_test_mock,
+            telegram_attributes_json=attrs_json,
         )
         db.add(listing)
         db.flush()
@@ -157,6 +164,8 @@ def upsert_listing_detailed(
         listing.expires_at = dto.expires_at
         listing.last_ingestion_run_id = ingestion_run_id
         listing.is_test_mock = dto.is_test_mock
+        if attrs_json is not None:
+            listing.telegram_attributes_json = attrs_json
         db.flush()
         outcome = "updated" if has_any_field_change else "unchanged"
 

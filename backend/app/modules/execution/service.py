@@ -8,7 +8,7 @@ from uuid import uuid4
 
 from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.modules.accounts.models import TelegramAccount
 from app.modules.execution.models import PurchaseRecord
@@ -98,7 +98,11 @@ class AccountAllocationService:
             )
 
         candidate_ids = [lnk.account_id for lnk in links]
-        acc_stmt = select(TelegramAccount).where(TelegramAccount.id.in_(candidate_ids))
+        acc_stmt = (
+            select(TelegramAccount)
+            .options(selectinload(TelegramAccount.balances))
+            .where(TelegramAccount.id.in_(candidate_ids))
+        )
         if lock_rows:
             acc_stmt = acc_stmt.with_for_update()
         accounts_by_id = {acc.id: acc for acc in db.scalars(acc_stmt).all()}
@@ -127,16 +131,32 @@ class AccountAllocationService:
                     f"Account '{acc.account_code}': conflicting operation in progress."
                 )
                 continue
-            if acc.last_balance_currency != required_currency:
-                saw_currency_mismatch = True
-                rejection_notes.append(
-                    f"Account '{acc.account_code}': currency={acc.last_balance_currency} != {required_currency}."
+
+            bal_amount, _ = acc.get_verified_balance_for_currency(required_currency)
+            if bal_amount is None:
+                has_other_verified = any(
+                    b.currency != required_currency and b.balance_amount is not None
+                    for b in acc.balances
+                ) or (
+                    acc.last_balance_currency is not None
+                    and acc.last_balance_currency != required_currency
+                    and acc.last_balance_amount is not None
                 )
+                if has_other_verified:
+                    saw_currency_mismatch = True
+                    rejection_notes.append(
+                        f"Account '{acc.account_code}': no verified {required_currency} balance (other currency only)."
+                    )
+                else:
+                    saw_insufficient_balance = True
+                    rejection_notes.append(
+                        f"Account '{acc.account_code}': {required_currency} balance unverified (NULL)."
+                    )
                 continue
-            if acc.last_balance_amount is None or acc.last_balance_amount < required_total_cost:
+            if bal_amount < required_total_cost:
                 saw_insufficient_balance = True
                 rejection_notes.append(
-                    f"Account '{acc.account_code}': balance={acc.last_balance_amount} < required={required_total_cost}."
+                    f"Account '{acc.account_code}': {required_currency} balance={bal_amount} < required={required_total_cost}."
                 )
                 continue
 
@@ -144,7 +164,7 @@ class AccountAllocationService:
                 account=acc,
                 rejection_decision=None,
                 reasons=[
-                    f"Allocated Telegram account '{acc.account_code}' (balance={acc.last_balance_amount} {acc.last_balance_currency})."
+                    f"Allocated Telegram account '{acc.account_code}' (balance={bal_amount} {required_currency})."
                 ],
             )
 
@@ -261,6 +281,11 @@ class PurchaseExecutionService:
                 if account.last_balance_amount is not None:
                     account.last_balance_amount = max(
                         Decimal("0"), account.last_balance_amount - actual_total
+                    )
+                bal_row = account.get_balance_record(listing.currency)
+                if bal_row is not None and bal_row.balance_amount is not None:
+                    bal_row.balance_amount = max(
+                        Decimal("0"), bal_row.balance_amount - actual_total
                     )
                 ownership = GiftOwnership(
                     owner_user_id=rule.owner_user_id,
